@@ -19,6 +19,9 @@ using Duskland.Modules.Inventory.Features.ReleaseReservation;
 using Duskland.Modules.Inventory.Contracts.Features.ConfirmReservation;
 using Duskland.Modules.Inventory.Features.ConfirmReservation;
 
+using Duskland.Modules.Inventory.Contracts.Features.ExpireReservation;
+using Duskland.Modules.Inventory.Features.ExpireReservation;
+
 namespace Duskland.Modules.Inventory;
 
 public static class InventoryModules
@@ -39,6 +42,8 @@ public static class InventoryModules
         services.AddScoped<ICreateReservationHandler, CreateReservationHandler>();
         services.AddScoped<IReleaseReservationHandler, ReleaseReservationHandler>();
         services.AddScoped<IConfirmReservationHandler, ConfirmReservationHandler>();
+
+        services.AddScoped<IExpireReservationHandler, ExpireReservationHandler>();
 
         return services;
     }
