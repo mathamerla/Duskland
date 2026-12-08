@@ -3,26 +3,24 @@ name: Security Pipeline
 on:
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
-  runner-info:
+  sast:
     runs-on: [self-hosted, linux, x64, security]
     timeout-minutes: 5
     steps:
-      - name: Print runner name
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Scan C# code with Semgrep
         shell: bash
         run: |
-          printf 'Runner name: %s\n' "$RUNNER_NAME"
-
-      - name: Print operating system version
-        shell: bash
-        run: cat /etc/os-release
-
-      - name: Print available RAM
-        shell: bash
-        run: free -h
-
-      - name: Print logical processor count
-        shell: bash
-        run: getconf _NPROCESSORS_ONLN
+          docker run --rm \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/src,readonly" \
+            --workdir /src \
+            semgrep/semgrep:1.188.0 \
+            semgrep scan --config p/csharp --metrics=off --disable-version-check --text .
