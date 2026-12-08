@@ -23,4 +23,4 @@ jobs:
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/src,readonly" \
             --workdir /src \
             semgrep/semgrep:1.188.0 \
-            semgrep scan --config p/csharp --metrics=off --disable-version-check --text .
+            semgrep scan --config p/csharp --metrics=off --disable-version-check --strict --text .
