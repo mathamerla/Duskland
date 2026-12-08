@@ -1,0 +1,28 @@
+name: Security Pipeline
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  runner-info:
+    runs-on: [self-hosted, linux, x64, security]
+    timeout-minutes: 5
+    steps:
+      - name: Print runner name
+        shell: bash
+        run: |
+          printf 'Runner name: %s\n' "$RUNNER_NAME"
+
+      - name: Print operating system version
+        shell: bash
+        run: cat /etc/os-release
+
+      - name: Print available RAM
+        shell: bash
+        run: free -h
+
+      - name: Print logical processor count
+        shell: bash
+        run: getconf _NPROCESSORS_ONLN
