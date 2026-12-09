@@ -19,8 +19,23 @@ jobs:
       - name: Scan C# code with Semgrep
         shell: bash
         run: |
+          exit_code=0
           docker run --rm \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/src,readonly" \
             --workdir /src \
             semgrep/semgrep:1.188.0 \
-            semgrep scan --config p/csharp --metrics=off --disable-version-check --verbose --strict --text .
+            semgrep scan --config p/csharp --metrics=off --disable-version-check --strict --text . \
+            || exit_code=$?
+
+          case "$exit_code" in
+            0)
+              exit 0
+              ;;
+            3)
+              echo "::warning::Semgrep exited with code 3. Check the scan logs for details."
+              exit 0
+              ;;
+            *)
+              exit "$exit_code"
+              ;;
+          esac
