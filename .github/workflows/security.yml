@@ -31,6 +31,7 @@ jobs:
               tar -C /src --exclude=.git --exclude=bin --exclude=obj -cf - . | tar -C /tmp/sca -xf -
               cd /tmp/sca
 
+              # Generate assets required by --no-restore and fail on audit source errors.
               dotnet restore Duskland.slnx \
                 --force \
                 --no-http-cache \
@@ -41,6 +42,11 @@ jobs:
                 -p:TreatWarningsAsErrors=false \
                 -p:WarningsNotAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904 \
                 -p:WarningsAsErrors=NU1900%3BNU1905
+
+              dotnet package list \
+                --vulnerable \
+                --include-transitive \
+                --no-restore
             '
 
       - name: Remove audit container
