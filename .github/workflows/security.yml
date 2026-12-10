@@ -39,3 +39,38 @@ jobs:
               exit "$exit_code"
               ;;
           esac
+
+  secrets:
+    runs-on: [self-hosted, linux, x64, security]
+    timeout-minutes: 5
+    steps:
+      - name: Checkout full repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan Git history with Gitleaks
+        shell: bash
+        run: |
+          exit_code=0
+          docker run --rm \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/src,readonly" \
+            --workdir /src \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /src --log-opts="--all" --redact=100 --verbose --no-color --exit-code=2 \
+            || exit_code=$?
+
+          case "$exit_code" in
+            0)
+              exit 0
+              ;;
+            2)
+              echo "::error::Gitleaks detected secrets in Git history. Check the redacted scan logs."
+              exit 2
+              ;;
+            *)
+              echo "::error::Gitleaks execution failed with exit code ${exit_code}."
+              exit "$exit_code"
+              ;;
+          esac
