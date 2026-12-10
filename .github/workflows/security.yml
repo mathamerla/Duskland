@@ -7,6 +7,51 @@ permissions:
   contents: read
 
 jobs:
+  sca:
+    runs-on: [self-hosted, linux, x64, security]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Audit NuGet dependencies
+        shell: bash
+        run: |
+          docker run --rm \
+            --name "nuget-audit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/src,readonly" \
+            --env DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+            --env DOTNET_NOLOGO=1 \
+            mcr.microsoft.com/dotnet/sdk:10.0.405 \
+            bash -euo pipefail -c '
+              # Keep restore outputs and NuGet caches inside the disposable container.
+              mkdir /tmp/sca
+              tar -C /src --exclude=.git --exclude=bin --exclude=obj -cf - . | tar -C /tmp/sca -xf -
+              cd /tmp/sca
+
+              dotnet restore Duskland.slnx \
+                --force \
+                --no-http-cache \
+                --verbosity normal \
+                -p:NuGetAudit=true \
+                -p:NuGetAuditMode=all \
+                -p:NuGetAuditLevel=low \
+                -p:TreatWarningsAsErrors=false \
+                -p:WarningsNotAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904 \
+                -p:WarningsAsErrors=NU1900%3BNU1905
+            '
+
+      - name: Remove audit container
+        if: always()
+        shell: bash
+        run: |
+          container="nuget-audit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if docker container inspect "$container" > /dev/null 2>&1; then
+            docker rm --force "$container"
+          fi
+
   sast:
     runs-on: [self-hosted, linux, x64, security]
     timeout-minutes: 5
