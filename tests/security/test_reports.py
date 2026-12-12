@@ -42,7 +42,41 @@ class ReportTests(unittest.TestCase):
         self.write([{"RuleID": "test", "File": "test.txt", "StartLine": 1,
                      "Secret": "FICTIONAL", "Match": "FICTIONAL", "FutureField": "FICTIONAL"}], 2)
         reports.publish("secrets", self.directory, private=True)
-        self.assertEqual(self.output("secrets"), [{"RuleID": "test", "File": "test.txt", "StartLine": 1}])
+        self.assertEqual(self.output("secrets"), {
+            "scanner": "secrets", "scanner_exit_code": 2, "finding_count": 1})
+        details = json.loads((self.directory / "publish/secrets-details.json").read_text())
+        self.assertEqual(details, [{"RuleID": "test", "File": "test.txt", "StartLine": 1}])
+
+    def test_summary_contract_does_not_depend_on_visibility(self):
+        for scanner, payload in (
+            ("secrets", []),
+            ("sast", {"version": "1.188.0", "results": [], "errors": []}),
+            ("sca", {"version": 1, "projects": [{"path": "clean.csproj"}]}),
+        ):
+            with self.subTest(scanner=scanner):
+                self.write(payload)
+                reports.publish(scanner, self.directory)
+                public = self.output(scanner)
+                self.assertFalse((self.directory / f"publish/{scanner}-details.json").exists())
+                (self.directory / f"publish/{scanner}.json").unlink()
+                reports.publish(scanner, self.directory, private=True)
+                self.assertEqual(self.output(scanner), public)
+                self.assertEqual(json.loads((self.directory / f"publish/{scanner}-details.json").read_text()), payload)
+
+    def test_gitleaks_rejects_exit_code_and_report_disagreement(self):
+        finding = {"RuleID": "test", "File": "test.txt", "StartLine": 1}
+        for code, payload in ((0, [finding]), (2, [])):
+            for private in (False, True):
+                with self.subTest(code=code, private=private):
+                    self.write(payload, code)
+                    with self.assertRaises(ValueError):
+                        reports.publish("secrets", self.directory, private=private)
+                    self.assertEqual(list((self.directory / "publish").iterdir()), [])
+
+    def test_valid_report_after_gitleaks_execution_error_keeps_original_code(self):
+        self.write([], 1)
+        reports.publish("secrets", self.directory)
+        self.assertEqual(self.output("secrets")["scanner_exit_code"], 1)
 
     def test_clean_reports(self):
         for scanner, payload in (

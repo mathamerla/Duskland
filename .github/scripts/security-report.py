@@ -68,15 +68,20 @@ def publish(scanner, directory, private=False):
     count = validate(scanner, report)
     exit_code = int((directory / "raw/exit-code").read_text())
     require(0 <= exit_code <= 255)
+    if scanner == "secrets":
+        require(exit_code != 0 or count == 0)
+        require(exit_code != 2 or count > 0)
+    # Keep the summary contract identical for public and private repositories.
+    payload = {"scanner": scanner, "scanner_exit_code": exit_code, "finding_count": count}
     if private:
         if scanner == "secrets":
             # Never include Match, Secret, commit messages, authors or unknown fields.
             report = [{key: item[key] for key in ("RuleID", "File", "StartLine")}
                       for item in report]
-        payload = report
-    else:
-        # Public artifacts contain only fixed identifiers and numeric values.
-        payload = {"scanner": scanner, "scanner_exit_code": exit_code, "finding_count": count}
+        details = directory / "publish" / f"{scanner}-details.json"
+        with details.open("x") as output:
+            json.dump(report, output, indent=2, allow_nan=False)
+            output.write("\n")
     target = directory / "publish" / f"{scanner}.json"
     with target.open("x") as output:
         json.dump(payload, output, indent=2, allow_nan=False)

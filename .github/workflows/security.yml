@@ -77,7 +77,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: security-sca-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REPORT_DIR }}/publish/sca.json
+          path: ${{ env.REPORT_DIR }}/publish/*.json
           if-no-files-found: error
           retention-days: 14
 
@@ -141,7 +141,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: security-sast-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REPORT_DIR }}/publish/sast.json
+          path: ${{ env.REPORT_DIR }}/publish/*.json
           if-no-files-found: error
           retention-days: 14
 
@@ -159,6 +159,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify Git history is available
+        shell: bash
+        run: bash .github/scripts/security-history.sh
 
       - name: Prepare isolated report directory
         shell: bash
@@ -208,7 +212,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: security-secrets-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REPORT_DIR }}/publish/secrets.json
+          path: ${{ env.REPORT_DIR }}/publish/*.json
           if-no-files-found: error
           retention-days: 14
 
