@@ -16,12 +16,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prepare isolated report directory
+        shell: bash
+        run: bash .github/scripts/security-reports.sh prepare sca
+
       - name: Audit NuGet dependencies
         shell: bash
         run: |
+          exit_code=0
           docker run --rm \
             --name "nuget-audit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/src,readonly" \
+            --mount "type=bind,source=${REPORT_DIR}/raw,target=/reports" \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
             --env DOTNET_CLI_TELEMETRY_OPTOUT=1 \
             --env DOTNET_NOLOGO=1 \
             mcr.microsoft.com/dotnet/sdk:10.0.405 \
@@ -46,17 +54,37 @@ jobs:
               dotnet package list \
                 --vulnerable \
                 --include-transitive \
-                --no-restore
-            '
+                --no-restore \
+                --format json \
+                --output-version 1 > /reports/report.json
+            ' > "$REPORT_DIR/raw/scanner.log" 2>&1 || exit_code=$?
+          printf '%s\n' "$exit_code" > "$REPORT_DIR/raw/exit-code"
+          if [[ "$exit_code" != 0 ]]; then
+            echo "::error::NuGet audit execution failed (exit ${exit_code}); raw diagnostics withheld."
+          fi
+          exit "$exit_code"
 
-      - name: Remove audit container
+      - name: Validate and prepare safe report
+        id: report
+        if: ${{ always() && env.REPORT_DIR != '' }}
+        shell: bash
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: python3 .github/scripts/security-report.py sca "$REPORT_DIR"
+
+      - name: Upload safe report
+        if: ${{ always() && steps.report.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-sca-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.REPORT_DIR }}/publish/sca.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove container and reports
         if: always()
         shell: bash
-        run: |
-          container="nuget-audit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          if docker container inspect "$container" > /dev/null 2>&1; then
-            docker rm --force "$container"
-          fi
+        run: bash .github/scripts/security-reports.sh cleanup nuget-audit
 
   sast:
     runs-on: [self-hosted, linux, x64, security]
@@ -67,29 +95,60 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prepare isolated report directory
+        shell: bash
+        run: bash .github/scripts/security-reports.sh prepare sast
+
       - name: Scan C# code with Semgrep
         shell: bash
         run: |
           exit_code=0
           docker run --rm \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/src,readonly" \
+            --mount "type=bind,source=${REPORT_DIR}/raw,target=/reports" \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --name "semgrep-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --workdir /src \
             semgrep/semgrep:1.188.0 \
-            semgrep scan --config p/csharp --metrics=off --disable-version-check --strict --text . \
+            semgrep scan --config p/csharp --metrics=off --disable-version-check --strict --json-output /reports/report.json . > "$REPORT_DIR/raw/scanner.log" 2>&1 \
             || exit_code=$?
 
+          printf '%s\n' "$exit_code" > "$REPORT_DIR/raw/exit-code"
           case "$exit_code" in
             0)
               exit 0
               ;;
             3)
-              echo "::warning::Semgrep exited with code 3. Check the scan logs for details."
+              echo "::warning::Semgrep exited with code 3. Partial parsing; raw diagnostics withheld."
               exit 0
               ;;
             *)
               exit "$exit_code"
               ;;
           esac
+
+      - name: Validate and prepare safe report
+        id: report
+        if: ${{ always() && env.REPORT_DIR != '' }}
+        shell: bash
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: python3 .github/scripts/security-report.py sast "$REPORT_DIR"
+
+      - name: Upload safe report
+        if: ${{ always() && steps.report.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-sast-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.REPORT_DIR }}/publish/sast.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove container and reports
+        if: always()
+        shell: bash
+        run: bash .github/scripts/security-reports.sh cleanup semgrep
 
   secrets:
     runs-on: [self-hosted, linux, x64, security]
@@ -101,23 +160,33 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Prepare isolated report directory
+        shell: bash
+        run: bash .github/scripts/security-reports.sh prepare secrets
+
       - name: Scan Git history with Gitleaks
         shell: bash
         run: |
           exit_code=0
           docker run --rm \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/src,readonly" \
+            --mount "type=bind,source=${REPORT_DIR}/raw,target=/reports" \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --name "gitleaks-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --workdir /src \
             ghcr.io/gitleaks/gitleaks:v8.30.1 \
-            git /src --log-opts="--all" --redact=100 --verbose --no-color --exit-code=2 \
+            git /src --log-opts="--all" --redact=100 --no-color --exit-code=2 \
+              --report-format json --report-path /reports/report.json > "$REPORT_DIR/raw/scanner.log" 2>&1 \
             || exit_code=$?
 
+          printf '%s\n' "$exit_code" > "$REPORT_DIR/raw/exit-code"
           case "$exit_code" in
             0)
               exit 0
               ;;
             2)
-              echo "::error::Gitleaks detected secrets in Git history. Check the redacted scan logs."
+              echo "::error::Gitleaks detected secrets in Git history. Raw diagnostics withheld."
               exit 2
               ;;
             *)
@@ -125,3 +194,25 @@ jobs:
               exit "$exit_code"
               ;;
           esac
+
+      - name: Validate and prepare safe report
+        id: report
+        if: ${{ always() && env.REPORT_DIR != '' }}
+        shell: bash
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: python3 .github/scripts/security-report.py secrets "$REPORT_DIR"
+
+      - name: Upload safe report
+        if: ${{ always() && steps.report.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-secrets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.REPORT_DIR }}/publish/secrets.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove container and reports
+        if: always()
+        shell: bash
+        run: bash .github/scripts/security-reports.sh cleanup gitleaks
