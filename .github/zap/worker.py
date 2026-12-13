@@ -5,6 +5,7 @@ has real, successful messages in addition to the OpenAPI importer templates.
 """
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import sys
@@ -18,6 +19,10 @@ import uuid
 ROOT = Path('/zap/wrk')
 TARGET = 'http://api:8080'
 METHODS = {'get', 'post', 'patch', 'put', 'delete', 'head', 'options'}
+CONTRACT = json.loads(Path(__file__).with_name('contract.json').read_text())
+EXPECTED = {(method, path) for method, path, _ in CONTRACT['operations']}
+GUID_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+OBSERVED = set()
 direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 proxy = urllib.request.build_opener(urllib.request.ProxyHandler({'http': 'http://127.0.0.1:8090'}))
 
@@ -43,6 +48,12 @@ def request(method, path, body=None, headers=None, expected=200, via_proxy=True)
     with (proxy if via_proxy else direct).open(req, timeout=15) as response:
         require(response.status == expected and response.url.startswith(TARGET + '/'))
         data = response.read()
+        if via_proxy:
+            actual_path = urllib.parse.urlsplit(path).path.rstrip('/')
+            for operation in EXPECTED:
+                pattern = re.sub(r'\\\{[^}]+\\\}', GUID_PATTERN, re.escape(operation[1]))
+                if operation[0] == method and re.fullmatch(pattern, actual_path):
+                    OBSERVED.add(operation)
         return (json.loads(data) if data and response.headers.get('Content-Type', '').startswith('application/json')
                 else data), response.headers
 
@@ -78,9 +89,11 @@ def validate_openapi(document):
     document.get('paths', {}).pop('/health', None)
     operations = {(method.upper(), path) for path, item in document.get('paths', {}).items()
                   for method in item if method in METHODS}
-    require(len(operations) == 13 and all(path.startswith('/api/stores/') for _, path in operations))
-    require(len({item.get('operationId') for p in document['paths'].values()
-                 for m, item in p.items() if m in METHODS}) == 13)
+    require(operations == EXPECTED)
+    require({(method.upper(), path, item.get('operationId'))
+             for path, methods in document['paths'].items()
+             for method, item in methods.items() if method in METHODS}
+            == {tuple(item) for item in CONTRACT['operations']})
     return operations
 
 
@@ -129,7 +142,9 @@ def run():
         raise ValueError('DB visible to scanner')
     document, _ = request('GET', '/openapi/v1.json', via_proxy=False)
     operations = validate_openapi(document)
+    OBSERVED.clear()
     ids = seed()
+    require(OBSERVED == operations)
     (ROOT / 'seed.json').write_text(json.dumps(ids))
     # These are disposable input examples, not modifications to the application schema.
     for item in document['paths'].values():
@@ -143,38 +158,54 @@ def run():
     document['servers'] = [{'url': TARGET}]
     (ROOT / 'openapi.json').write_text(json.dumps(document))
     plan = yaml.safe_load((ROOT / 'plan.yaml').read_text())
+    for job in plan['jobs']:
+        if job['type'] == 'activeScan':
+            job['parameters']['maxScanDurationInMins'] = CONTRACT['active_seconds'] // 60
+        for test in job.get('tests', []):
+            if test.get('statistic') == 'openapi.urls.added':
+                test['value'] = len(EXPECTED)
     # JSON is a YAML subset, avoiding interpolation/escaping of generated input.
     (ROOT / 'runtime-plan.yaml').write_text(json.dumps(plan))
     started = time.monotonic()
     plan_id = control('automation', 'action', 'runPlan', filePath='/zap/wrk/runtime-plan.yaml')['planId']
-    while True:
-        progress = control('automation', 'view', 'planProgress', planId=plan_id)
-        (ROOT / 'progress.json').write_text(json.dumps(progress))
-        require(not progress.get('error') and not progress.get('warn'))
-        if progress.get('finished'):
-            break
-        if time.monotonic() - started > 900:
-            control('automation', 'action', 'stopPlan', planId=plan_id)
-            raise TimeoutError('Plan timeout')
-        time.sleep(2)
-    # Reject the configured active-scan duration limit even if reported as finished.
-    require(time.monotonic() - started < 600)
+    progress = wait_plan(plan_id, started)
     scans = control('ascan', 'view', 'scans')['scans']
-    require(bool(scans) and all(str(scan['progress']) == '100' for scan in scans))
     require(int(control('pscan', 'view', 'recordsToScan')['recordsToScan']) == 0)
     statistics = control('stats', 'view', 'stats')
-    require(int(statistics.get('openapi.urls.added', 0)) >= 13)
+    validate_active_completion(scans, statistics)
+    require(int(statistics.get('openapi.urls.added', 0)) >= len(EXPECTED))
     require(int(statistics.get('stats.ascan.urls', 0)) > 0)
-    require(int(statistics.get('stats.ascan.stopped', 0)) == 0)
     for job, count in [('passiveScan-config', 1), ('openapi', 1), ('passiveScan-wait', 2),
                        ('activeScan', 1), ('report', 1)]:
         require(int(statistics.get(f'stats.auto.job.{job}.run', 0)) == count)
     require((ROOT / 'report.json').is_file())
+    elapsed = time.monotonic() - started
+    require(elapsed < CONTRACT['plan_seconds'])
     identity = json.loads((ROOT / 'identity.json').read_text())
     evidence = {**identity, 'target': TARGET, 'operations': len(operations), 'seed_completed': True,
                 'plan': progress, 'active_scans': scans, 'passive_remaining': 0,
-                'statistics': statistics}
+                'statistics': statistics, 'operation_contract': CONTRACT['operations'],
+                'plan_elapsed_seconds': elapsed}
     (ROOT / 'completion.json').write_text(json.dumps(evidence))
+
+
+def wait_plan(plan_id, started):
+    while True:
+        progress = control('automation', 'view', 'planProgress', planId=plan_id)
+        (ROOT / 'progress.json').write_text(json.dumps(progress))
+        require(not progress.get('error') and not progress.get('warn'))
+        if time.monotonic() - started >= CONTRACT['plan_seconds']:
+            control('automation', 'action', 'stopPlan', planId=plan_id)
+            raise TimeoutError('Plan timeout')
+        if progress.get('finished'):
+            return progress
+        time.sleep(2)
+
+
+def validate_active_completion(scans, statistics):
+    require(bool(scans) and all(s.get('state') == 'FINISHED' and str(s['progress']) == '100' for s in scans))
+    require(int(statistics.get('stats.ascan.stopped', 0)) == 0)
+    require(0 < int(statistics['stats.ascan.time']) < CONTRACT['active_seconds'] * 1000)
 
 
 if __name__ == '__main__':

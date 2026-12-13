@@ -15,8 +15,15 @@ is built before starting the isolated stack. The ZAP image is pinned by digest;
 its core is ZAP 2.17.1 and bundled Automation Framework, OpenAPI and report
 add-ons are used offline. Updating the digest also requires reviewing the native
 report version and API contract.
-Cold pulls need additional temporary disk space while downloading and unpacking
-layers; check free space on the Docker storage filesystem before the first run.
+Preflight requires a local Unix-socket daemon and measures free space on its
+DockerRootDir filesystem and RUNNER_TEMP. Before a cold pull it requires at least
+8 GiB free on Docker storage; a cached image and RUNNER_TEMP each require 2 GiB.
+These are minimum admission budgets, not a guarantee under concurrent disk use.
+Runner acceptance must also check separately mounted build/containerd snapshot
+storage; DockerRootDir alone cannot describe every administrator-defined layout.
+Measurements and image cache state are retained privately in raw/preflight.json.
+The ZAP pull has a 30-minute deadline (including extraction); its elapsed time
+is recorded after success. No images or cache are pruned to meet the budget.
 The official stable image also includes browser tooling, though this API scan
 does not launch browsers.
 
@@ -52,8 +59,12 @@ before use. Inventory query parameters include the real `productId`. There is
 no Store creation API. Returned reservation IDs are read from JSON. An additional
 active reservation and real IDs provide OpenAPI parameter examples/defaults.
 
-The worker requires exactly 13 distinct business operations in OpenAPI (five
-Products, eight Inventory); an API change requires reviewing this contract.
+The shared `.github/zap/contract.json` enumerates method, path and operationId
+for all 13 business operations (five Products, eight Inventory). The worker
+compares the exact set with OpenAPI, then verifies successful seed requests
+traversed every expected method/path. Replacing an endpoint while preserving
+the count is rejected. Import test thresholds and publisher checks derive from
+the same contract; API changes require reviewing it.
 Health is removed from the imported business schema. External `$ref` and server
 URLs are rejected. The scan imports a validated local definition with explicit
 target override, drains passive analysis, runs active analysis, drains passive
@@ -72,14 +83,22 @@ plan, active scans at 100%, an empty passive queue and a native report. Import
 statistics must show all 13 operations, active request count must be positive,
 the scanner stop counter must be zero and every required job must have run
 (including two passive waits). A separate
-outer process timeout bounds a stuck worker. Configured duration limits are not
+22.5-minute outer worker timeout bounds readiness, seed and plan validation.
+The plan has a separate 15-minute deadline covering import, both passive waits,
+active scan and report; completion after that deadline is rejected. Configured duration limits are not
 accepted as successful completion. The native JSON must belong solely to the
 test target. A completion record binds execution to run ID, attempt and SHA;
 the host adds cleanup confirmation only after removing and checking resources.
 Neither a zero process exit nor an empty JSON report alone proves success.
 Active scan uses the bundled rules at Low attack strength, two threads and a
 25 ms delay per thread (up to about 80 requests/second before response latency).
-The whole active scan has a ten-minute limit; per-rule truncation is disabled.
+The active scan alone has a ten-minute limit; per-rule truncation is disabled.
+Acceptance requires FINISHED/100%, no scanner stops and a measured
+`stats.ascan.time` strictly below 600000 ms. A completed plan taking, for example,
+700 s with a 590 s active scan is valid; passive/import/report time does not
+consume the active budget. Time limits are versioned in contract.json.
+The workflow allows 80 minutes for cold pull, PostgreSQL pull, build, startup,
+worker and cleanup; this is a hard job limit, not a guarantee after runner loss.
 This changes scan effort, not the central gate's finding/severity policy.
 
 `zap` uses policy `monitor`, `allow_partial=false`. Findings are warnings in the
@@ -107,6 +126,10 @@ image, volume and networks. The scan uses `finally` cleanup on success/failure
 and SIGTERM/SIGINT; the workflow repeats cleanup with `always()`. Cleanup calls
 Compose down with volumes, removes only the owned application image, checks all
 project-labelled containers/networks/volumes are absent, then removes raw files.
+Cleanup collects failures while attempting independent image removal and all
+three resource checks even if Compose down fails. Any failure remains a failure;
+raw/runtime.json, credentials and safe cleanup-status.json stay available for
+recovery. The final CLI removes raw files only after successful cleanup.
 Docker/permission errors are failures, not evidence that resources are absent.
 There is no global prune. Shared pulled images are retained.
 
@@ -114,3 +137,15 @@ SIGKILL, host failure or loss of the runner can prevent cleanup. Inspect resourc
 by the exact `com.docker.compose.project=dast-...` label and recover that execution
 using its private runtime file. Never delete another run's resources. Raw files
 are sensitive and temporary; do not attach them to public issues or artifacts.
+
+## Target runner acceptance still required
+
+Before merging, run the trusted feature branch via workflow_dispatch and inspect
+all seven jobs/artifacts, identities, gate decisions and cleanup. For the cold
+case use a fresh dedicated Docker daemon/runner with no pinned ZAP image, rather
+than deleting shared images or using global prune. Inspect private preflight.json:
+image_cached must be false, storage must meet the admission budget, pull must
+complete within 1800 s, and the complete scan/cleanup must succeed. Repeat warm
+on that runner. A warm local run does not close the cold-start acceptance item.
+If network or concurrent disk use exceeds these budgets, record failure and
+provision adequate capacity or deliberately revise limits; never publish clean.

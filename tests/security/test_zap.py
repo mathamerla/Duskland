@@ -5,8 +5,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zap_fixture import clean_zap, completion
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,7 +65,7 @@ class ZapTests(unittest.TestCase):
                 self.publish(evidence)
         with self.assertRaises(ValueError):
             self.publish(code=1)
-        for key, value in [('openapi.urls.added', 0), ('stats.ascan.urls', 0),
+        for key, value in [('stats.ascan.time', 600000), ('stats.ascan.time', 0), ('openapi.urls.added', 0), ('stats.ascan.urls', 0),
                            ('stats.ascan.stopped', 1), ('stats.auto.job.report.run', 0),
                            ('stats.auto.job.passiveScan-wait.run', 1)]:
             evidence = copy.deepcopy(self.evidence)
@@ -110,9 +111,10 @@ class ZapTests(unittest.TestCase):
                 orchestrator.context()
 
     def test_openapi_rejects_external_references_servers_and_missing_operations(self):
-        document = {'openapi': '3.0.1', 'paths': {f'/api/stores/test/{i}': {
-                    'get': {'operationId': f'op-{i}'}} for i in range(13)}}
-        self.assertEqual(len(worker.validate_openapi(document)), 13)
+        document = {'openapi': '3.0.1', 'paths': {}}
+        for method, path, operation_id in worker.CONTRACT['operations']:
+            document['paths'].setdefault(path, {})[method.lower()] = {'operationId': operation_id}
+        self.assertEqual(worker.validate_openapi(document), worker.EXPECTED)
         for extra in ({'$ref': 'http://outside/schema'}, {'servers': [{'url': 'https://outside'}]},
                       {'paths': {}}, {'paths': {'/admin': {'get': {'operationId': 'admin'}}}}):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
@@ -151,6 +153,101 @@ class ZapTests(unittest.TestCase):
         with patch.dict(os.environ, self.env), self.assertRaises(FileNotFoundError):
             reports.publish('zap', self.root)
         self.assertEqual(list((self.root / 'publish').iterdir()), [])
+
+    def test_completed_plan_over_ten_minutes_is_accepted_but_plan_deadline_is_not(self):
+        self.publish()  # Fixture: plan 700 s, actual active scan 590 s.
+        self.assertEqual(json.loads((self.root / 'publish/zap.json').read_text())['scanner_exit_code'], 0)
+        for duration in (900, 901, 0, float('nan')):
+            with self.subTest(duration=duration), self.assertRaises(ValueError):
+                self.publish({**self.evidence, 'plan_elapsed_seconds': duration})
+
+    def test_worker_finished_after_plan_deadline_is_stopped_and_rejected(self):
+        progress = {'finished': 'now', 'warn': [], 'error': []}
+        with patch.object(worker, 'ROOT', self.root), patch.object(worker, 'control', return_value=progress) as api, \
+             patch.object(worker.time, 'monotonic', return_value=901):
+            with self.assertRaises(TimeoutError):
+                worker.wait_plan('7', 0)
+        self.assertEqual(api.call_args.args, ('automation', 'action', 'stopPlan'))
+        self.assertEqual(api.call_args.kwargs, {'planId': '7'})
+
+    def test_active_scan_duration_and_state_are_independent_from_plan_time(self):
+        worker.validate_active_completion(self.evidence['active_scans'], self.evidence['statistics'])
+        for key, value in [('stats.ascan.time', 600000), ('stats.ascan.stopped', 1)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                worker.validate_active_completion(self.evidence['active_scans'], {**self.evidence['statistics'], key: value})
+        with self.assertRaises(ValueError):
+            worker.validate_active_completion([{'progress': '100', 'state': 'STOPPED'}], self.evidence['statistics'])
+
+    def test_endpoint_replacement_with_same_count_is_rejected(self):
+        document = {'openapi': '3.0.1', 'paths': {}}
+        for method, path, operation_id in worker.CONTRACT['operations']:
+            document['paths'].setdefault(path, {})[method.lower()] = {'operationId': operation_id}
+        old = '/api/stores/{storeId}/products/scroll'
+        document['paths']['/api/stores/{storeId}/products/other'] = document['paths'].pop(old)
+        with self.assertRaises(ValueError):
+            worker.validate_openapi(document)
+
+    def test_cleanup_down_failure_still_attempts_image_and_every_check(self):
+        runtime = {'DUSKLAND_IMAGE_TAG_FULL': 'duskland-local:dast-test'}
+        (self.root / 'raw/runtime.json').write_text(json.dumps(runtime))
+        def docker(args, **kwargs):
+            return 'image-id' if args[1:3] == ['image', 'ls'] else ''
+        with patch.object(orchestrator, 'compose', side_effect=RuntimeError('down failed')), \
+             patch.object(orchestrator, 'command', side_effect=docker) as calls:
+            with self.assertRaises(RuntimeError):
+                orchestrator.cleanup(self.root, 'dast-test')
+        self.assertTrue(any(c.args[0][1:3] == ['image', 'rm'] for c in calls.call_args_list))
+        self.assertEqual([c.args[0][1] for c in calls.call_args_list[-3:]], ['container', 'network', 'volume'])
+        self.assertTrue((self.root / 'raw/runtime.json').exists())
+        self.assertEqual(json.loads((self.root / 'raw/cleanup-status.json').read_text())['failures'], ['compose_down_failed'])
+
+    def test_cleanup_lookup_failure_does_not_skip_other_checks(self):
+        with patch.object(orchestrator, 'command', side_effect=[RuntimeError('daemon'), '', '']) as calls:
+            with self.assertRaises(RuntimeError):
+                orchestrator.cleanup(self.root, 'dast-test')
+        self.assertEqual(calls.call_count, 3)
+
+    def test_cold_storage_preflight_fails_before_download_and_retains_measurement(self):
+        replies = ['unix:///var/run/docker.sock', '', json.dumps({'DockerRootDir': '/docker', 'ServerVersion': '29'})]
+        with patch.dict(os.environ, {'DOCKER_HOST': ''}), patch.object(orchestrator, 'command', side_effect=replies), \
+             patch.object(orchestrator.shutil, 'disk_usage', return_value=SimpleNamespace(free=3 * 1024**3)):
+            with self.assertRaises(ValueError):
+                orchestrator.preflight(self.root)
+        measured = json.loads((self.root / 'raw/preflight.json').read_text())
+        self.assertFalse(measured['image_cached'])
+        self.assertEqual(measured['required_docker_free_bytes'], 8 * 1024**3)
+
+    def test_warm_preflight_does_not_claim_cold_validation(self):
+        row = json.dumps({'Digest': orchestrator.ZAP_IMAGE.split('@')[1]})
+        replies = ['unix:///var/run/docker.sock', row, json.dumps({'DockerRootDir': '/docker', 'ServerVersion': '29'})]
+        with patch.dict(os.environ, {'DOCKER_HOST': ''}), patch.object(orchestrator, 'command', side_effect=replies), \
+             patch.object(orchestrator.shutil, 'disk_usage', return_value=SimpleNamespace(free=3 * 1024**3)):
+            self.assertTrue(orchestrator.preflight(self.root)['image_cached'])
+
+    def test_seed_scroll_does_not_count_as_product_detail(self):
+        path = '/api/stores/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/products/scroll/'
+        response = MagicMock(status=200, url=worker.TARGET + path)
+        response.headers = {'Content-Type': 'application/json'}
+        response.read.return_value = b'{}'
+        response.__enter__.return_value = response
+        with patch.object(worker, 'OBSERVED', set()), patch.object(worker.proxy, 'open', return_value=response):
+            worker.request('GET', path)
+            self.assertEqual(worker.OBSERVED, {('GET', '/api/stores/{storeId}/products/scroll')})
+
+    def test_remote_daemon_cannot_use_local_disk_measurement(self):
+        with patch.dict(os.environ, {'DOCKER_HOST': 'ssh://remote'}), \
+             patch.object(orchestrator, 'command') as docker:
+            with self.assertRaises(ValueError):
+                orchestrator.preflight(self.root)
+        docker.assert_not_called()
+
+    def test_corrupt_runtime_still_checks_every_resource_and_preserves_state(self):
+        (self.root / 'raw/runtime.json').write_text('[]')
+        with patch.object(orchestrator, 'command', return_value='') as docker:
+            with self.assertRaises(RuntimeError):
+                orchestrator.cleanup(self.root, 'dast-test')
+        self.assertEqual(docker.call_count, 3)
+        self.assertTrue((self.root / 'raw/runtime.json').exists())
 
 
 if __name__ == '__main__':

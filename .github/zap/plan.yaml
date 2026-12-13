@@ -24,7 +24,7 @@ jobs:
         name: imported-business-operations
         statistic: openapi.urls.added
         operator: '>='
-        value: 13
+        value: null # Filled from contract.json before execution.
         onFail: error
   - type: passiveScan-wait
     name: passive-before-active
@@ -34,7 +34,7 @@ jobs:
     name: active-api
     parameters:
       context: duskland
-      maxScanDurationInMins: 10
+      maxScanDurationInMins: null # Filled from contract.json before execution.
       # Only the whole-scan deadline may stop work; any such stop is rejected.
       maxRuleDurationInMins: 0
       defaultStrength: Low

@@ -262,7 +262,7 @@ jobs:
 
   zap:
     runs-on: [self-hosted, linux, x64, security]
-    timeout-minutes: 45
+    timeout-minutes: 80
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

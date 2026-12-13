@@ -1,0 +1,75 @@
+{
+  "operations": [
+    [
+      "POST",
+      "/api/stores/{storeId}/products",
+      "CreateProduct"
+    ],
+    [
+      "GET",
+      "/api/stores/{storeId}/products/{productId}",
+      "GetProduct"
+    ],
+    [
+      "GET",
+      "/api/stores/{storeId}/products",
+      "GetProducts"
+    ],
+    [
+      "GET",
+      "/api/stores/{storeId}/products/scroll",
+      "GetProductsKeyset"
+    ],
+    [
+      "PATCH",
+      "/api/stores/{storeId}/products/{productId}",
+      "PatchProduct"
+    ],
+    [
+      "POST",
+      "/api/stores/{storeId}/inventory",
+      "CreateStock"
+    ],
+    [
+      "GET",
+      "/api/stores/{storeId}/inventory/{productId}",
+      "GetStock"
+    ],
+    [
+      "POST",
+      "/api/stores/{storeId}/inventory/{productId}/add",
+      "AddStock"
+    ],
+    [
+      "POST",
+      "/api/stores/{storeId}/inventory/{productId}/remove",
+      "RemoveStock"
+    ],
+    [
+      "PATCH",
+      "/api/stores/{storeId}/inventory/{productId}/quantity",
+      "SetQuantity"
+    ],
+    [
+      "POST",
+      "/api/stores/{storeId}/inventory/reservation",
+      "CreateReservation"
+    ],
+    [
+      "POST",
+      "/api/stores/{storeId}/inventory/reservation/{reservationId}/release",
+      "ReleaseReservation"
+    ],
+    [
+      "POST",
+      "/api/stores/{storeId}/inventory/reservation/{reservationId}/confirm",
+      "ConfirmReservation"
+    ]
+  ],
+  "active_seconds": 600,
+  "plan_seconds": 900,
+  "worker_seconds": 1350,
+  "pull_seconds": 1800,
+  "cold_free_bytes": 8589934592,
+  "warm_free_bytes": 2147483648
+}

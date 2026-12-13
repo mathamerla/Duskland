@@ -130,19 +130,24 @@ def publish(scanner, directory, private=False):
     require(0 <= exit_code <= 255)
     if scanner == "zap":
         evidence = json.loads((directory / 'raw/completion.json').read_text())
+        contract = json.loads((Path(__file__).parents[1] / 'zap/contract.json').read_text())
         require(exit_code == 0 and evidence.get('cleanup_completed') is True
                 and evidence.get('target') == 'http://api:8080'
-                and evidence.get('operations') == 13 and evidence.get('seed_completed') is True
+                and evidence.get('operations') == len(contract['operations']) and evidence.get('seed_completed') is True
                 and evidence.get('passive_remaining') == 0)
+        require(evidence.get('operation_contract') == contract['operations'])
+        elapsed = evidence.get('plan_elapsed_seconds')
+        require(type(elapsed) in (int, float) and 0 < elapsed < contract['plan_seconds'])
         progress = evidence['plan']
         require(bool(progress.get('started')) and bool(progress.get('finished')))
         require(progress.get('error') == [] and progress.get('warn') == [])
-        require(bool(evidence['active_scans']) and all(str(s['progress']) == '100'
+        require(bool(evidence['active_scans']) and all(s.get('state') == 'FINISHED' and str(s['progress']) == '100'
                 for s in evidence['active_scans']))
         stats = evidence['statistics']
-        require(int(stats.get('openapi.urls.added', 0)) >= 13
+        require(int(stats.get('openapi.urls.added', 0)) >= len(contract['operations'])
                 and int(stats.get('stats.ascan.urls', 0)) > 0
                 and int(stats.get('stats.ascan.stopped', 0)) == 0)
+        require(0 < int(stats['stats.ascan.time']) < contract['active_seconds'] * 1000)
         for job, total in [('passiveScan-config', 1), ('openapi', 1), ('passiveScan-wait', 2),
                            ('activeScan', 1), ('report', 1)]:
             require(int(stats.get(f'stats.auto.job.{job}.run', 0)) == total)

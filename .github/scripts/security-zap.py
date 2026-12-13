@@ -9,8 +9,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
+CONTRACT = json.loads((ROOT / '.github/zap/contract.json').read_text())
 # Resolved and verified against the publisher during implementation.
 ZAP_IMAGE = 'ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c'
 
@@ -70,15 +72,58 @@ def validate_config(config, project, work):
 
 def cleanup(directory, project):
     runtime = directory / 'raw/runtime.json'
+    failures = []
+    def attempt(label, action):
+        try:
+            return action()
+        except Exception:
+            failures.append(label)
+            return None
     # Even failures before saving the config must check for orphaned resources.
     if runtime.exists():
-        env = {**os.environ, **json.loads(runtime.read_text())}
-        compose(env, project, 'down', '--volumes', '--remove-orphans', timeout=90)
-        images = command(['docker', 'image', 'ls', '-q', env['DUSKLAND_IMAGE_TAG_FULL']]).split()
-        if images:
-            command(['docker', 'image', 'rm', env['DUSKLAND_IMAGE_TAG_FULL']])
+        def runtime_environment():
+            values = json.loads(runtime.read_text())
+            require(isinstance(values, dict) and all(isinstance(k, str) and isinstance(v, str)
+                                                   for k, v in values.items()))
+            return {**os.environ, **values}
+        env = attempt('runtime_invalid', runtime_environment)
+        if env is not None:
+            attempt('compose_down_failed', lambda: compose(env, project, 'down', '--volumes', '--remove-orphans', timeout=90))
+            # The tag is derived independently; never delete an arbitrary runtime-file image.
+            image = 'duskland-local:' + project
+            images = attempt('image_lookup_failed', lambda: command(['docker', 'image', 'ls', '-q', image], timeout=30))
+            if images and images.strip():
+                attempt('image_removal_failed', lambda: command(['docker', 'image', 'rm', image], timeout=30))
     for resource, fields in (('container', ['ls', '-aq']), ('network', ['ls', '-q']), ('volume', ['ls', '-q'])):
-        require(not command(['docker', resource, *fields, '--filter', f'label=com.docker.compose.project={project}']).strip())
+        result = attempt(resource + '_lookup_failed', lambda: command(
+            ['docker', resource, *fields, '--filter', f'label=com.docker.compose.project={project}'], timeout=30))
+        if result and result.strip():
+            failures.append(resource + '_remaining')
+    if failures:
+        # Keep runtime/credentials and diagnostics for recovery; no raw output is emitted.
+        (directory / 'raw/cleanup-status.json').write_text(json.dumps({'failures': failures}))
+        raise RuntimeError('DAST cleanup incomplete')
+
+
+def preflight(directory):
+    endpoint = os.environ.get('DOCKER_HOST') or command(
+        ['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], timeout=30).strip()
+    require(endpoint.startswith('unix://'))
+    rows = command(['docker', 'image', 'ls', '--digests', '--format', '{{json .}}',
+                    ZAP_IMAGE.split(':stable@')[0]], timeout=30).splitlines()
+    cached = any(json.loads(row).get('Digest') == ZAP_IMAGE.split('@')[1] for row in rows)
+    info = json.loads(command(['docker', 'info', '--format', '{{json .}}'], timeout=30))
+    # This workflow requires a local daemon: runner filesystem measurements must
+    # refer to Docker's actual storage, not merely the checkout's filesystem.
+    docker_free = shutil.disk_usage(info['DockerRootDir']).free
+    temp_free = shutil.disk_usage(directory).free
+    minimum = CONTRACT['warm_free_bytes' if cached else 'cold_free_bytes']
+    result = {'image_cached': cached, 'docker_free_bytes': docker_free,
+              'runner_temp_free_bytes': temp_free, 'required_docker_free_bytes': minimum,
+              'server_version': info['ServerVersion']}
+    (directory / 'raw/preflight.json').write_text(json.dumps(result))
+    require(docker_free >= minimum and temp_free >= CONTRACT['warm_free_bytes'])
+    return result
 
 
 def scan():
@@ -95,7 +140,7 @@ def scan():
     (raw / 'runtime.json').write_text(json.dumps(env_values))
     os.chmod(raw / 'runtime.json', 0o600)
     env = {**os.environ, **env_values}
-    for source in ('worker.py', 'plan.yaml'):
+    for source in ('worker.py', 'plan.yaml', 'contract.json'):
         shutil.copyfile(ROOT / '.github/zap' / source, work / source)
     (work / 'identity.json').write_text(json.dumps(identity))
     code = 1
@@ -103,7 +148,11 @@ def scan():
         require(int(command(['docker', 'version', '--format', '{{.Server.Version}}']).split('.')[0]) >= 28)
         config = json.loads(compose(env, project, 'config', '--format', 'json'))
         validate_config(config, project, work)
-        command(['docker', 'pull', ZAP_IMAGE], timeout=600)
+        readiness = preflight(directory)
+        pull_started = time.monotonic()
+        command(['docker', 'pull', ZAP_IMAGE], timeout=CONTRACT['pull_seconds'])
+        readiness['pull_elapsed_seconds'] = time.monotonic() - pull_started
+        (raw / 'preflight.json').write_text(json.dumps(readiness))
         compose(env, project, 'pull', 'postgres', timeout=300)
         compose(env, project, 'build', 'api', timeout=600)
         image_id = command(['docker', 'image', 'inspect', env_values['DUSKLAND_IMAGE_TAG_FULL'],
@@ -121,7 +170,7 @@ def scan():
         for network in ('application', 'scan'):
             info = json.loads(command(['docker', 'network', 'inspect', project + '_' + network]))[0]
             require(info['Internal'] and info['Options']['com.docker.network.bridge.gateway_mode_ipv4'] == 'isolated')
-        compose(env, project, 'exec', '-T', 'zap', 'python3', '/zap/wrk/worker.py', timeout=1000)
+        compose(env, project, 'exec', '-T', 'zap', 'python3', '/zap/wrk/worker.py', timeout=CONTRACT['worker_seconds'])
         code = 0
     except Exception:
         try:
