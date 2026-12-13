@@ -1,0 +1,8 @@
+**
+!src/
+!src/**/
+!src/**/*.cs
+!src/**/*.csproj
+!src/Api/Duskland.Api/appsettings.json
+src/**/bin/
+src/**/obj/
