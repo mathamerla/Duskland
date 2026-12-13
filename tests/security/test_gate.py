@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from trivy_fixture import clean_report, IMAGE_ID
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -217,6 +219,9 @@ class GateTests(unittest.TestCase):
                     payload, code = ([{'RuleID': 'fictional', 'File': 'fictional', 'StartLine': 1}], 2)
                 elif scanner == 'sca':
                     payload = {'version': 1, 'projects': [{'path': 'fictional.csproj'}]}
+                elif scanner == 'trivy':
+                    payload = clean_report()
+                    (directory / 'raw/image-id').write_text(IMAGE_ID)
                 (directory / 'raw/report.json').write_text(json.dumps(payload))
                 (directory / 'raw/exit-code').write_text(str(code))
                 reports.publish(scanner, directory)

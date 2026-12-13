@@ -221,8 +221,47 @@ jobs:
         shell: bash
         run: bash .github/scripts/security-reports.sh cleanup gitleaks
 
+  trivy:
+    runs-on: [self-hosted, linux, x64, security]
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare isolated report directory
+        shell: bash
+        run: bash .github/scripts/security-reports.sh prepare trivy
+
+      - name: Build and scan final application image
+        shell: bash
+        run: bash .github/scripts/security-trivy.sh scan
+
+      - name: Validate and prepare safe report
+        id: report
+        if: ${{ always() && env.REPORT_DIR != '' }}
+        shell: bash
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: python3 .github/scripts/security-report.py trivy "$REPORT_DIR"
+
+      - name: Upload safe report
+        if: ${{ always() && steps.report.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-trivy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.REPORT_DIR }}/publish/*.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove scanner, image and reports
+        if: always()
+        shell: bash
+        run: bash .github/scripts/security-trivy.sh cleanup
+
   security-summary:
-    needs: [sast, secrets, sca]
+    needs: [sast, secrets, sca, trivy]
     # Best effort on cancellation; loss of the runner can prevent execution.
     if: always()
     runs-on: [self-hosted, linux, x64, security]
@@ -269,6 +308,15 @@ jobs:
           name: security-sca-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.SUMMARY_DIR }}/inputs/sca
 
+      - name: Download trivy summary
+        id: download_trivy
+        if: ${{ always() && env.SUMMARY_DIR != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: security-trivy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SUMMARY_DIR }}/inputs/trivy
+
       - name: Aggregate available summaries
         id: aggregate
         if: ${{ always() && env.SUMMARY_DIR != '' }}
@@ -278,6 +326,7 @@ jobs:
           DOWNLOAD_SAST: ${{ steps.download_sast.outcome }}
           DOWNLOAD_SECRETS: ${{ steps.download_secrets.outcome }}
           DOWNLOAD_SCA: ${{ steps.download_sca.outcome }}
+          DOWNLOAD_TRIVY: ${{ steps.download_trivy.outcome }}
         run: python3 .github/scripts/security-summary.py
 
       - name: Upload aggregated report
@@ -301,7 +350,7 @@ jobs:
           esac
 
   security-gate:
-    needs: [sast, secrets, sca, security-summary]
+    needs: [sast, secrets, sca, trivy, security-summary]
     if: always()
     runs-on: [self-hosted, linux, x64, security]
     timeout-minutes: 5
