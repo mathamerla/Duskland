@@ -47,4 +47,11 @@ public static class InventoryModules
 
         return services;
     }
+
+    public static async Task MigrateAsync(IServiceProvider services, CancellationToken cancellationToken = default)
+    {
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<InventoryDbContext>();
+        await context.Database.MigrateAsync(cancellationToken);
+    }
 }

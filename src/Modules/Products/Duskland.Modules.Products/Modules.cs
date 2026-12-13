@@ -1,4 +1,4 @@
-﻿using Duskland.Modules.Products.Infrastructure.DAL.Context;
+using Duskland.Modules.Products.Infrastructure.DAL.Context;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using EntityFramework.Exceptions.PostgreSQL;
@@ -32,5 +32,12 @@ public static class ProductModules
         services.AddScoped<IGetProductHandler, GetProductHandler>();
 
         return services;
-    } 
+    }
+
+    public static async Task MigrateAsync(IServiceProvider services, CancellationToken cancellationToken = default)
+    {
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<ProductDbContext>();
+        await context.Database.MigrateAsync(cancellationToken);
+    }
 }
