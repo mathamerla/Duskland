@@ -22,11 +22,13 @@ def unique_object(pairs):
     return result
 
 
-def load_summary(path, scanner):
+def load_summary(path, scanner, identity):
     require(not path.is_symlink() and path.stat().st_size <= 4096)
     report = json.loads(path.read_text(), object_pairs_hook=unique_object)
     require(isinstance(report, dict))
     require(report.get("scanner") == scanner)
+    require(type(report.get("schema_version")) is int and report["schema_version"] == 2)
+    require(all(report.get(k) == v for k, v in identity.items()))
     count, code = report.get("finding_count"), report.get("scanner_exit_code")
     require(type(count) is int and 0 <= count <= 2**53 - 1)
     require(type(code) is int and 0 <= code <= 255)
@@ -45,7 +47,7 @@ def aggregate(root, jobs, downloads, run_id, run_attempt, commit_sha):
     for scanner in SCANNERS:
         job = jobs[scanner]["result"]
         require(job in JOB_RESULTS)
-        entry = dict(status="missing", policy="unknown", job_result=job,
+        entry = dict(status="missing", job_result=job,
                      finding_count=None, scanner_exit_code=None)
         directory = Path(root) / scanner
         path = directory / f"{scanner}.json"
@@ -60,14 +62,13 @@ def aggregate(root, jobs, downloads, run_id, run_attempt, commit_sha):
                 summaries = [p for p in directory.rglob("*.json")
                              if not p.name.endswith("-details.json")]
                 require(summaries == [path])
-                count, code = load_summary(path, scanner)
+                identity = dict(run_id=run_id, run_attempt=run_attempt, commit_sha=commit_sha)
+                count, code = load_summary(path, scanner, identity)
                 entry.update(finding_count=count, scanner_exit_code=code)
                 if code == 0 or (scanner == "secrets" and code == 2):
                     entry["status"] = "completed"
-                    entry["policy"] = ("fail" if scanner == "secrets" and count else
-                                       "warning" if count else "pass")
                 elif scanner == "sast" and code == 3:
-                    entry.update(status="partial", policy="warning")
+                    entry.update(status="partial")
                 else:
                     entry["status"] = "execution_failed"
             except (OSError, ValueError, TypeError):
@@ -77,7 +78,7 @@ def aggregate(root, jobs, downloads, run_id, run_attempt, commit_sha):
             entry["status"] = job
         scanners[scanner] = entry
     complete = all(e["status"] == "completed" for e in scanners.values())
-    return dict(schema_version=1, run_id=run_id, run_attempt=run_attempt,
+    return dict(schema_version=2, run_id=run_id, run_attempt=run_attempt,
                 commit_sha=commit_sha, scanners=scanners,
                 known_findings_total=sum(e["finding_count"] for e in scanners.values()
                                          if e["finding_count"] is not None),
@@ -86,17 +87,17 @@ def aggregate(root, jobs, downloads, run_id, run_attempt, commit_sha):
 
 def markdown(report):
     lines = ["# Security summary", "",
-             "| Scanner | Analysis | Policy | Job | Known findings | Exit code |",
-             "| --- | --- | --- | --- | ---: | ---: |"]
+             "| Scanner | Analysis | Job | Known findings | Exit code |",
+             "| --- | --- | --- | ---: | ---: |"]
     for scanner, entry in report["scanners"].items():
         cells = [scanner] + [str(entry[key]) if entry[key] is not None else "unknown"
-                             for key in ("status", "policy", "job_result", "finding_count", "scanner_exit_code")]
+                             for key in ("status", "job_result", "finding_count", "scanner_exit_code")]
         lines.append("| " + " | ".join(cells) + " |")
     lines += ["", f"Known findings total: {report['known_findings_total']} (not deduplicated).",
               f"Coverage: {report['coverage']}.", "",
               "Counts describe occurrences, not unique vulnerabilities. No severity data is available.",
               "Only artifacts from this run and attempt are used. Re-run all jobs to retry.",
-              "A successful aggregation does not override scanner policy or upstream job failures.", ""]
+              "Policy is evaluated by security-gate. Aggregation does not override upstream job failures.", ""]
     return "\n".join(lines)
 
 

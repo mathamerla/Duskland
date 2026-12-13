@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "scanners": {
+    "sast": {"mode": "monitor", "allow_partial": true},
+    "secrets": {"mode": "block", "allow_partial": false},
+    "sca": {"mode": "monitor", "allow_partial": false}
+  }
+}
