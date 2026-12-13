@@ -18,7 +18,9 @@ def reject_constant(_value):
     raise ValueError("Invalid JSON constant")
 
 
-def validate(scanner, report):
+def validate(scanner, report, expected_image_id=None):
+    if scanner == "trivy":
+        return validate_trivy(report, expected_image_id)
     if scanner == "sast":
         require(isinstance(report, dict))
         require(isinstance(report.get("version"), str))
@@ -62,11 +64,46 @@ def validate(scanner, report):
     raise ValueError("Unknown scanner")
 
 
+def validate_trivy(report, expected_image_id):
+    require(isinstance(expected_image_id, str) and
+            re.fullmatch(r"sha256:[0-9a-f]{64}", expected_image_id) is not None)
+    require(isinstance(report, dict) and type(report.get("SchemaVersion")) is int
+            and report["SchemaVersion"] == 2)
+    require(report.get("ArtifactType") == "container_image")
+    metadata = report.get("Metadata")
+    require(isinstance(metadata, dict) and metadata.get("ImageID") == expected_image_id)
+    os_info = metadata.get("OS")
+    require(isinstance(os_info, dict) and os_info.get("Family") in
+            ("debian", "ubuntu", "alpine", "azurelinux", "cbl-mariner"))
+    require(isinstance(os_info.get("Name"), str) and bool(os_info["Name"]))
+    require(os_info.get("EOSL", False) is False)
+    results = report.get("Results")
+    # A recognized package inventory is required even for zero vulnerabilities.
+    require(isinstance(results, list) and len(results) == 1)
+    result = results[0]
+    require(isinstance(result, dict) and result.get("Class") == "os-pkgs")
+    require(result.get("Type") == os_info["Family"])
+    require(isinstance(result.get("Target"), str) and bool(result["Target"]))
+    packages = result.get("Packages")
+    require(isinstance(packages, list) and bool(packages))
+    for package in packages:
+        require(isinstance(package, dict) and isinstance(package.get("Name"), str)
+                and bool(package["Name"]) and isinstance(package.get("Version"), str))
+    vulnerabilities = result.get("Vulnerabilities", [])
+    require(isinstance(vulnerabilities, list))
+    for item in vulnerabilities:
+        require(isinstance(item, dict) and all(isinstance(item.get(k), str) and bool(item[k])
+                for k in ("VulnerabilityID", "PkgName", "InstalledVersion", "Severity")))
+        require(item["Severity"] in ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"))
+    return len(vulnerabilities)
+
+
 def publish(scanner, directory, private=False):
     directory = Path(directory)
     # A fresh directory is created per job/attempt. No fallback to previous reports.
     report = json.loads((directory / "raw/report.json").read_text(), parse_constant=reject_constant)
-    count = validate(scanner, report)
+    expected = (directory / "raw/image-id").read_text().strip() if scanner == "trivy" else None
+    count = validate(scanner, report, expected)
     exit_code = int((directory / "raw/exit-code").read_text())
     require(0 <= exit_code <= 255)
     if scanner == "secrets":

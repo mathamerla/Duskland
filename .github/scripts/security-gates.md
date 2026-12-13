@@ -1,7 +1,7 @@
 # Security pipeline and gates
 
 Run **Security Pipeline** manually on a trusted branch using `workflow_dispatch`.
-The five jobs run on `[self-hosted, linux, x64, security]`. There are no PR triggers
+The six jobs run on `[self-hosted, linux, x64, security]`. There are no PR triggers
 or required status checks in this stage. A failed manual run does not itself block
 merging or deployment. Policy in the evaluated branch is versioned configuration,
 not an independent trust boundary.
@@ -17,6 +17,7 @@ Only SAST supports partial analysis. Initial rules:
 | sast | warning | warning | fail |
 | secrets | fail | fail | fail |
 | sca | warning | fail | fail |
+| trivy | warning | fail | fail |
 
 Gate `pass` and `warning` exit 0; `fail` exits 1. No numeric thresholds or severity
 gates are implemented. Counts represent occurrences, not unique vulnerabilities.
@@ -43,7 +44,7 @@ a gate failure because partial SAST is allowed. Existing v1 consumers must migra
 
 The gate reads only the aggregate from `security-summary-RUN_ID-RUN_ATTEMPT` and
 validates version, identity, scanner set, counts, exit/status consistency and totals.
-It independently checks all four upstream job results via `needs`; failed upload
+It independently checks all five upstream job results via `needs`; failed upload
 or cleanup cannot be hidden by a clean report. Missing/invalid reports or policy,
 failed downloads, unknown states and failed aggregation fail closed.
 
@@ -73,7 +74,7 @@ upstream failure and the publisher/aggregator/gate contract. They do not prove
 GitHub artifact transport, scheduling, or cancellation behavior.
 
 After publishing the feature branch with an explicit same-branch refspec, dispatch
-on that branch. Check all five job conclusions, Step Summary, downloaded JSON and
+on that branch. Check all six job conclusions, Step Summary, downloaded JSON and
 Markdown, matching run/attempt/SHA, artifact names and cleanup. Exercise controlled
 fixtures for clean, monitored findings, partial SAST, blocking findings, scanner
 execution failure, missing/malformed data and stale identity. Use synthetic data,
@@ -85,3 +86,68 @@ Do not enable automatic runs of untrusted code on the self-hosted runner.
 
 Explicit NuGet audit sources and earlier private diagnostic procedures remain
 separate work; this change does not resolve them.
+
+## Container image scanning (SEC-07.2)
+
+The sixth job, `trivy`, builds the Dockerfile `final` target and scans that exact
+image in the same job. Its policy is `monitor`, `allow_partial=false`: OS findings
+produce warning; build, scanner, database, report, transport and cleanup failures
+fail the workflow. The aggregate now requires four scanner entries; report schema
+version remains 2. Old three-scanner reports are rejected by the updated gate.
+
+Trivy 0.76.2 is pinned to OCI index digest
+`sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb`.
+It scans only OS packages (`--scanners vuln --pkg-types os`), without severity or
+unfixed filters. NuGet remains responsible for .NET dependencies. OS-only coverage
+is not complete image coverage. No API, database, registry push or DAST is used.
+The scanner reads a `docker save` archive, never the Docker socket or checkout.
+The build step still uses the trusted runner's Docker daemon.
+
+The scanner runs as the runner UID/GID, with read-only root filesystem, all Linux
+capabilities dropped and no-new-privileges. Writable mounts are limited to reports
+and cache, plus a 1 GiB temporary `/tmp`. Network is needed for DB updates.
+Automatic config and ignore-file loading, telemetry and version notices are disabled.
+The native JSON must identify the exact image config digest, a supported non-EOL OS and one
+OS package inventory, even when vulnerabilities are absent. The config digest is
+computed from the single tagged archive entry, since Docker may expose an OCI
+index digest through `image inspect .Id`. The initial validator
+accepts Debian, Ubuntu, Alpine, Azure Linux and CBL-Mariner; other distributions
+fail validation pending deliberate review. Public artifacts expose only the v2
+identity, exit code and occurrence count. Private details follow existing policy.
+
+### Runner cache and lifecycle
+
+The default cache is `$HOME/.cache/duskland-security/trivy/$RUNNER_NAME`; an
+administrator may set the runner environment variable `TRIVY_CACHE_DIR` to another
+dedicated local path. It must be outside checkout and `RUNNER_TEMP`, owned by the
+runner UID, mode 700. `python3`, `flock`, `realpath`, GNU `stat` and Docker are needed.
+Do not share this cache across hosts. A single `flock` lock covers DB access through
+update, scan and freshness validation, including runners sharing the same path.
+Lock wait is bounded to 10 minutes; the job timeout is 35 minutes.
+
+`--cache-dir /cache` persists the CVE DB; `--cache-backend memory` discards analysis
+cache at process exit. This backend is experimental, so revalidate it on upgrades.
+Updates remain enabled. DB schema 2 and timezone-aware UpdatedAt/NextUpdate/
+DownloadedAt are validated after the scan; expired or inconsistent metadata fails,
+even if a report was generated. There is no stale-DB success fallback. A warm DB
+is checked according to Trivy's normal update schedule, not forcibly downloaded on
+every run. Validate runner clock synchronization when troubleshooting freshness.
+
+Image tags, container names and report directories are scoped to run/attempt.
+Cleanup removes only the owned tag/container and ephemeral archive/reports, keeping
+the CVE DB. No global prune is used. Docker build cache and downloaded scanner/base
+images remain daemon-managed; allow disk capacity for build layers, the exported
+archive, extracted image and DB. Runner loss/cancellation can prevent cleanup;
+inspect only the affected run's resources before removing them manually.
+
+### Acceptance checks
+
+Run the Python regression suite and actionlint. On the trusted runner, validate a
+cold then warm cache scan, matching image ID, current DB metadata and four-scanner
+aggregate. Inject synthetic clean/findings/error reports without real secrets.
+Verify expired/missing/malformed DB, unavailable DB update, unknown/EOL OS, missing
+report, stale run identity and failed build/upload/download/cleanup all fail.
+Confirm the Trivy container mounts contain no socket or checkout, and that cleanup
+preserves the DB. Dispatch only on trusted branches; automatic PR triggers and
+required checks remain outside this stage. Inspect the downloaded JSON/Markdown
+and gate decision after both successful and failing runs.

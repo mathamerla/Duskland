@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-SCANNERS = ("sast", "secrets", "sca")
+SCANNERS = ("sast", "secrets", "sca", "trivy")
 JOB_RESULTS = ("success", "failure", "cancelled", "skipped")
 
 
