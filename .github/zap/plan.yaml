@@ -1,0 +1,61 @@
+# Runtime values and the validated local OpenAPI file are supplied by worker.py.
+env:
+  contexts:
+    - name: duskland
+      urls: [http://api:8080]
+      includePaths: ['http://api:8080/api/.*']
+  parameters:
+    failOnError: true
+    failOnWarning: true
+    progressToStdout: false
+jobs:
+  - type: passiveScan-config
+    name: passive-config
+    parameters:
+      scanOnlyInScope: true
+  - type: openapi
+    name: import-api
+    parameters:
+      apiFile: /zap/wrk/openapi.json
+      targetUrl: http://api:8080
+      context: duskland
+    tests:
+      - type: stats
+        name: imported-business-operations
+        statistic: openapi.urls.added
+        operator: '>='
+        value: null # Filled from contract.json before execution.
+        onFail: error
+  - type: passiveScan-wait
+    name: passive-before-active
+    parameters:
+      maxDuration: 2
+  - type: activeScan
+    name: active-api
+    parameters:
+      context: duskland
+      maxScanDurationInMins: null # Filled from contract.json before execution.
+      # Only the whole-scan deadline may stop work; any such stop is rejected.
+      maxRuleDurationInMins: 0
+      defaultStrength: Low
+      threadPerHost: 2
+      delayInMs: 25
+    tests:
+      - type: stats
+        name: active-requests-sent
+        statistic: stats.ascan.urls
+        operator: '>'
+        value: 0
+        onFail: error
+  - type: passiveScan-wait
+    name: passive-after-active
+    parameters:
+      maxDuration: 2
+  - type: report
+    name: native-report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: report.json
+      reportTitle: Duskland disposable DAST
+      displayReport: false

@@ -16,6 +16,10 @@
     "trivy": {
       "mode": "monitor",
       "allow_partial": false
+    },
+    "zap": {
+      "mode": "monitor",
+      "allow_partial": false
     }
   }
 }

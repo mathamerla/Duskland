@@ -1,7 +1,7 @@
 # Security pipeline and gates
 
 Run **Security Pipeline** manually on a trusted branch using `workflow_dispatch`.
-The six jobs run on `[self-hosted, linux, x64, security]`. There are no PR triggers
+The seven jobs run on `[self-hosted, linux, x64, security]`. There are no PR triggers
 or required status checks in this stage. A failed manual run does not itself block
 merging or deployment. Policy in the evaluated branch is versioned configuration,
 not an independent trust boundary.
@@ -18,16 +18,18 @@ Only SAST supports partial analysis. Initial rules:
 | secrets | fail | fail | fail |
 | sca | warning | fail | fail |
 | trivy | warning | fail | fail |
+| zap | warning | fail | fail |
 
 Gate `pass` and `warning` exit 0; `fail` exits 1. No numeric thresholds or severity
-gates are implemented. Counts represent occurrences, not unique vulnerabilities.
+gates are implemented. Counts use scanner-specific units: ZAP alert groups, other scanners occurrences;
+these are not unique vulnerabilities or CVEs.
 The gate output includes each scanner's rule, count, decision and reason.
 A blocking finding still fails when partial analysis is allowed.
 
 Gitleaks exit 2 now means a successful scan with findings: the scanner job returns
 0, while its report preserves code 2. `security-gate` enforces blocking. Other
 scanner execution errors remain failures. Semgrep exit 3 is accepted partial
-analysis, not evidence of full coverage. SAST/SCA findings remain monitoring only.
+analysis, not evidence of full coverage. SAST/SCA/Trivy/ZAP findings remain monitoring only.
 
 ## Contracts and artifacts
 
@@ -44,7 +46,7 @@ a gate failure because partial SAST is allowed. Existing v1 consumers must migra
 
 The gate reads only the aggregate from `security-summary-RUN_ID-RUN_ATTEMPT` and
 validates version, identity, scanner set, counts, exit/status consistency and totals.
-It independently checks all five upstream job results via `needs`; failed upload
+It independently checks all six upstream job results via `needs`; failed upload
 or cleanup cannot be hidden by a clean report. Missing/invalid reports or policy,
 failed downloads, unknown states and failed aggregation fail closed.
 
@@ -74,7 +76,7 @@ upstream failure and the publisher/aggregator/gate contract. They do not prove
 GitHub artifact transport, scheduling, or cancellation behavior.
 
 After publishing the feature branch with an explicit same-branch refspec, dispatch
-on that branch. Check all six job conclusions, Step Summary, downloaded JSON and
+on that branch. Check all seven job conclusions, Step Summary, downloaded JSON and
 Markdown, matching run/attempt/SHA, artifact names and cleanup. Exercise controlled
 fixtures for clean, monitored findings, partial SAST, blocking findings, scanner
 execution failure, missing/malformed data and stale identity. Use synthetic data,
@@ -89,11 +91,11 @@ separate work; this change does not resolve them.
 
 ## Container image scanning (SEC-07.2)
 
-The sixth job, `trivy`, builds the Dockerfile `final` target and scans that exact
+The `trivy` job builds the Dockerfile `final` target and scans that exact
 image in the same job. Its policy is `monitor`, `allow_partial=false`: OS findings
 produce warning; build, scanner, database, report, transport and cleanup failures
-fail the workflow. The aggregate now requires four scanner entries; report schema
-version remains 2. Old three-scanner reports are rejected by the updated gate.
+fail the workflow. The aggregate now requires five scanner entries; report schema
+version remains 2. Old three- or four-scanner reports are rejected by the updated gate.
 
 Trivy 0.76.2 is pinned to OCI index digest
 `sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb`.
@@ -143,7 +145,7 @@ inspect only the affected run's resources before removing them manually.
 ### Acceptance checks
 
 Run the Python regression suite and actionlint. On the trusted runner, validate a
-cold then warm cache scan, matching image ID, current DB metadata and four-scanner
+cold then warm cache scan, matching image ID, current DB metadata and five-scanner
 aggregate. Inject synthetic clean/findings/error reports without real secrets.
 Verify expired/missing/malformed DB, unavailable DB update, unknown/EOL OS, missing
 report, stale run identity and failed build/upload/download/cleanup all fail.
@@ -151,3 +153,10 @@ Confirm the Trivy container mounts contain no socket or checkout, and that clean
 preserves the DB. Dispatch only on trusted branches; automatic PR triggers and
 required checks remain outside this stage. Inspect the downloaded JSON/Markdown
 and gate decision after both successful and failing runs.
+
+## Disposable API DAST (SEC-08)
+
+The fifth scanner, `zap`, scans only an isolated disposable API with seeded data.
+The pipeline has five scanner jobs, `security-summary` and `security-gate`.
+See [DAST lifecycle, limits, private triage and runner acceptance](../../docs/dast.md).
+ZAP details remain private even for private repositories; only its v2 summary is uploaded.

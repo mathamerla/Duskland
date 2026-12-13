@@ -1,0 +1,47 @@
+# Explicit opt-in; never loaded by ordinary docker compose up.
+services:
+  postgres:
+    networks: !override [application]
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+  migrate:
+    networks: !override [application]
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+  api:
+    ports: !reset []
+    networks: !override [application, scan]
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 128
+  zap:
+    image: ${DUSKLAND_ZAP_IMAGE:?Set pinned ZAP image}
+    user: '${DUSKLAND_SCAN_UID:?}:${DUSKLAND_SCAN_GID:?}'
+    command: [sh, -c, 'mkdir -p /tmp/zap-home; exec zap.sh -dir /tmp/zap-home -daemon -host 127.0.0.1 -port 8090 -config api.disablekey=true -config autoupdate.checkOnStart=false -config autoupdate.downloadNewRelease=false -config autoupdate.installAddonUpdates=false']
+    environment:
+      HOME: /tmp/zap-home
+      ZAP_PORT: '8090'
+      JAVA_OPTS: -Xmx1024m -Duser.home=/tmp/zap-home
+    networks: [scan]
+    volumes:
+      - '${DUSKLAND_ZAP_WORK:?}:/zap/wrk'
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=1536m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 256
+networks:
+  frontend: !reset null
+  application:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  scan:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

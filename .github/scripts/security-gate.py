@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-SCANNERS = ("sast", "secrets", "sca", "trivy")
+SCANNERS = ("sast", "secrets", "sca", "trivy", "zap")
 
 
 def require(condition):

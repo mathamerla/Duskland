@@ -19,6 +19,28 @@ def reject_constant(_value):
 
 
 def validate(scanner, report, expected_image_id=None):
+    if scanner == "zap":
+        require(isinstance(report, dict) and report.get('@version') == '2.17.1')
+        sites = report.get('site')
+        require(isinstance(sites, list) and len(sites) == 1)
+        site = sites[0]
+        require(site.get('@name') == 'http://api:8080' and site.get('@host') == 'api'
+                and str(site.get('@port')) == '8080' and str(site.get('@ssl')).lower() == 'false')
+        alerts = site.get('alerts')
+        require(isinstance(alerts, list))
+        groups = set()
+        for alert in alerts:
+            require(isinstance(alert, dict) and isinstance(alert.get('pluginid'), str)
+                    and alert['pluginid'].isdigit() and isinstance(alert.get('alertRef'), str))
+            instances = alert.get('instances')
+            require(isinstance(instances, list) and bool(instances))
+            for instance in instances:
+                from urllib.parse import urlsplit
+                url = urlsplit(instance['uri'])
+                require(url.scheme == 'http' and url.netloc == 'api:8080'
+                        and url.path.startswith('/api/'))
+            groups.add((alert['pluginid'], alert['alertRef']))
+        return len(groups)
     if scanner == "trivy":
         return validate_trivy(report, expected_image_id)
     if scanner == "sast":
@@ -106,6 +128,32 @@ def publish(scanner, directory, private=False):
     count = validate(scanner, report, expected)
     exit_code = int((directory / "raw/exit-code").read_text())
     require(0 <= exit_code <= 255)
+    if scanner == "zap":
+        evidence = json.loads((directory / 'raw/completion.json').read_text())
+        contract = json.loads((Path(__file__).parents[1] / 'zap/contract.json').read_text())
+        require(exit_code == 0 and evidence.get('cleanup_completed') is True
+                and evidence.get('target') == 'http://api:8080'
+                and evidence.get('operations') == len(contract['operations']) and evidence.get('seed_completed') is True
+                and evidence.get('passive_remaining') == 0)
+        require(evidence.get('operation_contract') == contract['operations'])
+        elapsed = evidence.get('plan_elapsed_seconds')
+        require(type(elapsed) in (int, float) and 0 < elapsed < contract['plan_seconds'])
+        progress = evidence['plan']
+        require(bool(progress.get('started')) and bool(progress.get('finished')))
+        require(progress.get('error') == [] and progress.get('warn') == [])
+        require(bool(evidence['active_scans']) and all(s.get('state') == 'FINISHED' and str(s['progress']) == '100'
+                for s in evidence['active_scans']))
+        stats = evidence['statistics']
+        require(int(stats.get('openapi.urls.added', 0)) >= len(contract['operations'])
+                and int(stats.get('stats.ascan.urls', 0)) > 0
+                and int(stats.get('stats.ascan.stopped', 0)) == 0)
+        require(0 < int(stats['stats.ascan.time']) < contract['active_seconds'] * 1000)
+        for job, total in [('passiveScan-config', 1), ('openapi', 1), ('passiveScan-wait', 2),
+                           ('activeScan', 1), ('report', 1)]:
+            require(int(stats.get(f'stats.auto.job.{job}.run', 0)) == total)
+        require(all(evidence.get(k) == os.environ[v] for k, v in
+                    (('run_id', 'GITHUB_RUN_ID'), ('run_attempt', 'GITHUB_RUN_ATTEMPT'),
+                     ('commit_sha', 'GITHUB_SHA'))))
     if scanner == "secrets":
         require(exit_code != 0 or count == 0)
         require(exit_code != 2 or count > 0)
@@ -117,7 +165,7 @@ def publish(scanner, directory, private=False):
     require(re.fullmatch(r"[0-9a-f]{40}", identity["commit_sha"]) is not None)
     payload = {"schema_version": 2, **identity, "scanner": scanner,
                "scanner_exit_code": exit_code, "finding_count": count}
-    if private:
+    if private and scanner != "zap":
         if scanner == "secrets":
             # Never include Match, Secret, commit messages, authors or unknown fields.
             report = [{key: item[key] for key in ("RuleID", "File", "StartLine")}
