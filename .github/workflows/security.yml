@@ -220,3 +220,82 @@ jobs:
         if: always()
         shell: bash
         run: bash .github/scripts/security-reports.sh cleanup gitleaks
+
+  security-summary:
+    needs: [sast, secrets, sca]
+    # Best effort on cancellation; loss of the runner can prevent execution.
+    if: always()
+    runs-on: [self-hosted, linux, x64, security]
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare isolated aggregation directory
+        shell: bash
+        run: |
+          command -v python3 >/dev/null
+          umask 077
+          summary_dir=$(mktemp -d "${RUNNER_TEMP}/security-summary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.XXXXXX")
+          mkdir "$summary_dir/inputs"
+          printf 'SUMMARY_DIR=%s\n' "$summary_dir" >> "$GITHUB_ENV"
+
+      - name: Download sast summary
+        id: download_sast
+        if: ${{ always() && env.SUMMARY_DIR != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: security-sast-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SUMMARY_DIR }}/inputs/sast
+
+      - name: Download secrets summary
+        id: download_secrets
+        if: ${{ always() && env.SUMMARY_DIR != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: security-secrets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SUMMARY_DIR }}/inputs/secrets
+
+      - name: Download sca summary
+        id: download_sca
+        if: ${{ always() && env.SUMMARY_DIR != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: security-sca-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SUMMARY_DIR }}/inputs/sca
+
+      - name: Aggregate available summaries
+        id: aggregate
+        if: ${{ always() && env.SUMMARY_DIR != '' }}
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          DOWNLOAD_SAST: ${{ steps.download_sast.outcome }}
+          DOWNLOAD_SECRETS: ${{ steps.download_secrets.outcome }}
+          DOWNLOAD_SCA: ${{ steps.download_sca.outcome }}
+        run: python3 .github/scripts/security-summary.py
+
+      - name: Upload aggregated report
+        if: ${{ always() && steps.aggregate.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.SUMMARY_DIR }}/publish/security-report.json
+            ${{ env.SUMMARY_DIR }}/publish/security-report.md
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove aggregation files
+        if: ${{ always() && env.SUMMARY_DIR != '' }}
+        shell: bash
+        run: |
+          case "$SUMMARY_DIR" in
+            "${RUNNER_TEMP}"/security-summary-*) rm -rf -- "$SUMMARY_DIR" ;;
+            *) echo '::error::Unexpected aggregation directory'; exit 1 ;;
+          esac
