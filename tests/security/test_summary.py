@@ -66,13 +66,13 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(report["known_findings_total"], 2)
 
     def test_execution_errors_with_valid_reports_pass_aggregation(self):
-        for scanner, code in (("sast", 2), ("secrets", 1), ("sca", 1), ("trivy", 1)):
+        for scanner, code in (("sast", 2), ("secrets", 1), ("sca", 1), ("trivy", 1), ("zap", 1)):
             self.write(scanner, 1, code)
             self.jobs[scanner]["result"] = "failure"
         report, valid = self.aggregate()
         self.assertTrue(valid)
         self.assertEqual(report["coverage"], "incomplete")
-        self.assertEqual(report["known_findings_total"], 4)
+        self.assertEqual(report["known_findings_total"], 5)
         for entry in report["scanners"].values():
             self.assertEqual(entry["status"], "execution_failed")
             self.assertNotIn("policy", entry)

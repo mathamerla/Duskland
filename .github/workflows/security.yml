@@ -260,8 +260,47 @@ jobs:
         shell: bash
         run: bash .github/scripts/security-trivy.sh cleanup
 
+  zap:
+    runs-on: [self-hosted, linux, x64, security]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare isolated report directory
+        shell: bash
+        run: bash .github/scripts/security-reports.sh prepare zap
+
+      - name: Run isolated API DAST
+        shell: bash
+        run: python3 .github/scripts/security-zap.py scan
+
+      - name: Validate and prepare safe report
+        id: report
+        if: ${{ always() && env.REPORT_DIR != '' }}
+        shell: bash
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: python3 .github/scripts/security-report.py zap "$REPORT_DIR"
+
+      - name: Upload safe report
+        if: ${{ always() && steps.report.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-zap-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.REPORT_DIR }}/publish/*.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove scanner, image and reports
+        if: always()
+        shell: bash
+        run: python3 .github/scripts/security-zap.py cleanup
+
   security-summary:
-    needs: [sast, secrets, sca, trivy]
+    needs: [sast, secrets, sca, trivy, zap]
     # Best effort on cancellation; loss of the runner can prevent execution.
     if: always()
     runs-on: [self-hosted, linux, x64, security]
@@ -317,6 +356,15 @@ jobs:
           name: security-trivy-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.SUMMARY_DIR }}/inputs/trivy
 
+      - name: Download zap summary
+        id: download_zap
+        if: ${{ always() && env.SUMMARY_DIR != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: security-zap-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SUMMARY_DIR }}/inputs/zap
+
       - name: Aggregate available summaries
         id: aggregate
         if: ${{ always() && env.SUMMARY_DIR != '' }}
@@ -327,6 +375,7 @@ jobs:
           DOWNLOAD_SECRETS: ${{ steps.download_secrets.outcome }}
           DOWNLOAD_SCA: ${{ steps.download_sca.outcome }}
           DOWNLOAD_TRIVY: ${{ steps.download_trivy.outcome }}
+          DOWNLOAD_ZAP: ${{ steps.download_zap.outcome }}
         run: python3 .github/scripts/security-summary.py
 
       - name: Upload aggregated report
@@ -350,7 +399,7 @@ jobs:
           esac
 
   security-gate:
-    needs: [sast, secrets, sca, trivy, security-summary]
+    needs: [sast, secrets, sca, trivy, zap, security-summary]
     if: always()
     runs-on: [self-hosted, linux, x64, security]
     timeout-minutes: 5

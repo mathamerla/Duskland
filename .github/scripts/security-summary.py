@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-SCANNERS = ("sast", "secrets", "sca", "trivy")
+SCANNERS = ("sast", "secrets", "sca", "trivy", "zap")
 JOB_RESULTS = ("success", "failure", "cancelled", "skipped")
 
 
@@ -95,7 +95,8 @@ def markdown(report):
         lines.append("| " + " | ".join(cells) + " |")
     lines += ["", f"Known findings total: {report['known_findings_total']} (not deduplicated).",
               f"Coverage: {report['coverage']}.", "",
-              "Counts describe occurrences, not unique vulnerabilities. No severity data is available.",
+              "Counts use scanner-specific units: ZAP alert groups; other scanners report occurrences. "
+              "They are not unique vulnerabilities or CVEs. No severity data is available.",
               "Only artifacts from this run and attempt are used. Re-run all jobs to retry.",
               "Policy is evaluated by security-gate. Aggregation does not override upstream job failures.", ""]
     return "\n".join(lines)
