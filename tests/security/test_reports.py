@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".github/scripts/security-report.py"
@@ -16,6 +17,10 @@ spec.loader.exec_module(reports)
 
 class ReportTests(unittest.TestCase):
     def setUp(self):
+        identity = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SHA": "a" * 40}
+        self.identity_patch = patch.dict(os.environ, identity)
+        self.identity_patch.start()
+        self.addCleanup(self.identity_patch.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
@@ -35,7 +40,8 @@ class ReportTests(unittest.TestCase):
                      "Secret": marker, "Match": marker, "Author": marker}], 2)
         reports.publish("secrets", self.directory)
         self.assertEqual(self.output("secrets"), {
-            "scanner": "secrets", "scanner_exit_code": 2, "finding_count": 1})
+            "scanner": "secrets", "scanner_exit_code": 2, "finding_count": 1,
+            "schema_version": 2, "run_id": "123", "run_attempt": "2", "commit_sha": "a" * 40})
         self.assertNotIn(marker, (self.directory / "publish/secrets.json").read_text())
 
     def test_private_gitleaks_allowlist_discards_unknown_fields(self):
@@ -43,7 +49,8 @@ class ReportTests(unittest.TestCase):
                      "Secret": "FICTIONAL", "Match": "FICTIONAL", "FutureField": "FICTIONAL"}], 2)
         reports.publish("secrets", self.directory, private=True)
         self.assertEqual(self.output("secrets"), {
-            "scanner": "secrets", "scanner_exit_code": 2, "finding_count": 1})
+            "scanner": "secrets", "scanner_exit_code": 2, "finding_count": 1,
+            "schema_version": 2, "run_id": "123", "run_attempt": "2", "commit_sha": "a" * 40})
         details = json.loads((self.directory / "publish/secrets-details.json").read_text())
         self.assertEqual(details, [{"RuleID": "test", "File": "test.txt", "StartLine": 1}])
 

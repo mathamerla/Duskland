@@ -29,7 +29,8 @@ class SummaryTests(unittest.TestCase):
 
     def write(self, scanner, count=0, code=0, **extra):
         self.path(scanner).write_text(json.dumps(dict(scanner=scanner, finding_count=count,
-                                                      scanner_exit_code=code, **extra)))
+                                                      scanner_exit_code=code, schema_version=2, run_id="123",
+                                                      run_attempt="2", commit_sha="a" * 40, **extra)))
 
     def aggregate(self):
         return summary.aggregate(self.inputs, self.jobs, self.downloads, "123", "2", "a" * 40)
@@ -37,7 +38,7 @@ class SummaryTests(unittest.TestCase):
     def test_clean_contract(self):
         report, valid = self.aggregate()
         self.assertTrue(valid)
-        self.assertEqual(report["schema_version"], 1)
+        self.assertEqual(report["schema_version"], 2)
         self.assertEqual(report["run_attempt"], "2")
         self.assertEqual(report["coverage"], "complete")
         self.assertEqual(report["known_findings_total"], 0)
@@ -52,9 +53,9 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(valid)
         self.assertEqual(report["coverage"], "complete")
         self.assertEqual(report["known_findings_total"], 7)
-        self.assertEqual(report["scanners"]["secrets"]["policy"], "fail")
+        self.assertNotIn("policy", report["scanners"]["secrets"])
         self.assertEqual(report["scanners"]["secrets"]["job_result"], "failure")
-        self.assertEqual(report["scanners"]["sca"]["policy"], "warning")
+        self.assertNotIn("policy", report["scanners"]["sca"])
 
     def test_partial_is_incomplete_but_valid(self):
         self.write("sast", 2, 3)
@@ -74,7 +75,7 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(report["known_findings_total"], 3)
         for entry in report["scanners"].values():
             self.assertEqual(entry["status"], "execution_failed")
-            self.assertEqual(entry["policy"], "unknown")
+            self.assertNotIn("policy", entry)
 
     def test_job_failure_does_not_change_scan_result(self):
         self.jobs["sca"]["result"] = "failure"
@@ -156,7 +157,7 @@ class SummaryTests(unittest.TestCase):
         published = "".join(p.read_text() for p in (self.root / "publish").iterdir())
         self.assertNotIn(marker, published + step_summary.read_text() + result.stdout + result.stderr)
 
-    def test_cli_success_preserves_blocking_policy(self):
+    def test_cli_success_preserves_facts_without_policy(self):
         self.write("secrets", 1, 2)
         self.jobs["secrets"]["result"] = "failure"
         env = {**os.environ, "SUMMARY_DIR": str(self.root), "NEEDS_JSON": json.dumps(self.jobs),
@@ -167,7 +168,7 @@ class SummaryTests(unittest.TestCase):
         result = subprocess.run(["python3", str(SCRIPT)], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads((self.root / "publish/security-report.json").read_text())
-        self.assertEqual(report["scanners"]["secrets"]["policy"], "fail")
+        self.assertNotIn("policy", report["scanners"]["secrets"])
         self.assertEqual(report["scanners"]["secrets"]["job_result"], "failure")
         self.assertEqual((self.root / "outputs").read_text(), "ready=true\n")
 

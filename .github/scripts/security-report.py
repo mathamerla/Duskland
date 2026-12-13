@@ -4,6 +4,7 @@ Never print scanner data or parsing exceptions: they may contain secrets.
 """
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -72,7 +73,13 @@ def publish(scanner, directory, private=False):
         require(exit_code != 0 or count == 0)
         require(exit_code != 2 or count > 0)
     # Keep the summary contract identical for public and private repositories.
-    payload = {"scanner": scanner, "scanner_exit_code": exit_code, "finding_count": count}
+    identity = {"run_id": os.environ["GITHUB_RUN_ID"],
+                "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+                "commit_sha": os.environ["GITHUB_SHA"]}
+    require(all(re.fullmatch(r"[1-9][0-9]*", identity[k]) for k in ("run_id", "run_attempt")))
+    require(re.fullmatch(r"[0-9a-f]{40}", identity["commit_sha"]) is not None)
+    payload = {"schema_version": 2, **identity, "scanner": scanner,
+               "scanner_exit_code": exit_code, "finding_count": count}
     if private:
         if scanner == "secrets":
             # Never include Match, Secret, commit messages, authors or unknown fields.

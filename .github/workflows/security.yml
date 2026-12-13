@@ -190,8 +190,8 @@ jobs:
               exit 0
               ;;
             2)
-              echo "::error::Gitleaks detected secrets in Git history. Raw diagnostics withheld."
-              exit 2
+              echo "::warning::Gitleaks completed with findings; security-gate evaluates policy."
+              exit 0
               ;;
             *)
               echo "::error::Gitleaks execution failed with exit code ${exit_code}."
@@ -298,4 +298,62 @@ jobs:
           case "$SUMMARY_DIR" in
             "${RUNNER_TEMP}"/security-summary-*) rm -rf -- "$SUMMARY_DIR" ;;
             *) echo '::error::Unexpected aggregation directory'; exit 1 ;;
+          esac
+
+  security-gate:
+    needs: [sast, secrets, sca, security-summary]
+    if: always()
+    runs-on: [self-hosted, linux, x64, security]
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare isolated gate directory
+        shell: bash
+        run: |
+          command -v python3 >/dev/null
+          umask 077
+          gate_dir=$(mktemp -d "${RUNNER_TEMP}/security-gate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.XXXXXX")
+          mkdir "$gate_dir/inputs"
+          printf 'GATE_DIR=%s\n' "$gate_dir" >> "$GITHUB_ENV"
+
+      - name: Download aggregated report
+        id: download_report
+        if: ${{ always() && env.GATE_DIR != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: security-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.GATE_DIR }}/inputs
+
+      - name: Evaluate security policy
+        id: gate
+        if: ${{ always() && env.GATE_DIR != '' }}
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          DOWNLOAD_REPORT: ${{ steps.download_report.outcome }}
+        run: python3 .github/scripts/security-gate.py
+
+      - name: Upload gate decision
+        if: ${{ always() && steps.gate.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-gate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.GATE_DIR }}/publish/security-gate.json
+            ${{ env.GATE_DIR }}/publish/security-gate.md
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove gate files
+        if: ${{ always() && env.GATE_DIR != '' }}
+        shell: bash
+        run: |
+          case "$GATE_DIR" in
+            "${RUNNER_TEMP}"/security-gate-*) rm -rf -- "$GATE_DIR" ;;
+            *) echo '::error::Unexpected gate directory'; exit 1 ;;
           esac
