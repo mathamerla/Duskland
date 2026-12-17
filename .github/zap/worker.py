@@ -130,6 +130,7 @@ def run():
     import yaml
     os.environ['no_proxy'] = ''
     os.environ['NO_PROXY'] = ''
+    (ROOT / 'stage.txt').write_text('health')
     wait_ready()
     # No default route, DB DNS, external network or host gateway is permitted.
     routes = Path('/proc/net/route').read_text().splitlines()[1:]
@@ -140,9 +141,11 @@ def run():
         pass
     else:
         raise ValueError('DB visible to scanner')
+    (ROOT / 'stage.txt').write_text('openapi')
     document, _ = request('GET', '/openapi/v1.json', via_proxy=False)
     operations = validate_openapi(document)
     OBSERVED.clear()
+    (ROOT / 'stage.txt').write_text('seed')
     ids = seed()
     require(OBSERVED == operations)
     (ROOT / 'seed.json').write_text(json.dumps(ids))
@@ -167,8 +170,10 @@ def run():
     # JSON is a YAML subset, avoiding interpolation/escaping of generated input.
     (ROOT / 'runtime-plan.yaml').write_text(json.dumps(plan))
     started = time.monotonic()
+    (ROOT / 'stage.txt').write_text('af')
     plan_id = control('automation', 'action', 'runPlan', filePath='/zap/wrk/runtime-plan.yaml')['planId']
     progress = wait_plan(plan_id, started)
+    (ROOT / 'stage.txt').write_text('validation')
     scans = control('ascan', 'view', 'scans')['scans']
     require(int(control('pscan', 'view', 'recordsToScan')['recordsToScan']) == 0)
     statistics = control('stats', 'view', 'stats')

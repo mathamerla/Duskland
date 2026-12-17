@@ -104,8 +104,7 @@ This changes scan effort, not the central gate's finding/severity policy.
 `zap` uses policy `monitor`, `allow_partial=false`. Findings are warnings in the
 central gate; execution, import, timeout, report and cleanup failures block.
 `finding_count` counts distinct `(pluginid, alertRef)` alert groups for the target,
-not instances, requests or CVEs. Only the minimal v2 summary is uploaded, even
-when the repository is private. No automatic native report, request, response,
+not instances, requests or CVEs. The unchanged v2 summary and a separate allowlisted metadata report are uploaded. No automatic native report, request, response,
 payload or raw log upload is permitted.
 
 ## Local execution and cleanup
@@ -116,10 +115,8 @@ Use the same commands as the workflow with a fresh directory prepared by
 `python3 .github/scripts/security-zap.py scan`, publish using
 `security-report.py zap "$REPORT_DIR"`, and always run
 `python3 .github/scripts/security-zap.py cleanup`. Use a trusted checkout only.
-For private triage, reproduce locally with the pinned image and inspect
-`$REPORT_DIR/raw/report.json` after `scan` and before `cleanup`. The disposable
-stack is already removed at that point. Public CI deliberately keeps only the
-count; it does not retain payloads for later diagnosis.
+For private triage, use SSH as the trusted runner user and read the private archive
+specified below. Public artifacts never contain raw reports.
 
 Resource names derive from the fresh report directory. Each execution owns its
 image, volume and networks. The scan uses `finally` cleanup on success/failure
@@ -149,3 +146,47 @@ complete within 1800 s, and the complete scan/cleanup must succeed. Repeat warm
 on that runner. A warm local run does not close the cold-start acceptance item.
 If network or concurrent disk use exceeds these budgets, record failure and
 provision adequate capacity or deliberately revise limits; never publish clean.
+
+## SEC-08.1 reporting and diagnostics
+
+The owner authorized publication of limited alert categories. `zap-details.json`
+contains only run/attempt/SHA, rule ID, integer risk (0–3), confidence (0–4) and
+instance counts. IDs come from a reviewed catalogue: 10020, 10021, 10038, 10049
+(https://www.zaproxy.org/docs/alerts/10020/ and the corresponding ID pages).
+No native names, alertRef, URLs, parameters, evidence or unknown fields are copied.
+Other rule IDs are withheld; `withheld_groups` counts omitted native groups.
+Rows aggregate native instances by rule/risk/confidence; these are neither unique
+vulnerabilities nor the v2 finding count. Catalogue additions require review.
+Malformed risk/confidence fails report publication. Alerts remain triage candidates.
+The existing summary/gate reads only `zap.json`; metadata does not change policy.
+
+Private full reports default to `~/.local/state/duskland-dast-reports` for the
+runner account. Administrators may set `DAST_PRIVATE_REPORT_ROOT` to a persistent
+absolute path outside the checkout and RUNNER_TEMP, owned by that account with
+mode 0700. Use a dedicated runner account; other jobs under that UID and Docker
+administrators are trusted. Never serve this directory or upload its contents.
+Each `<run>-<attempt>-<sha>` directory contains `report.json`, an escaped static
+`report.html` view of the entire JSON, and `identity.json`; files are 0600 and
+directories 0700. Runtime configuration, disposable credentials and logs are
+excluded. SSH into the runner as that account, locate the exact identity, and
+read JSON or securely copy HTML to a trusted machine for manual triage.
+An archived report can be from an incomplete scan: always verify the workflow
+result and v2 completion evidence before interpreting it as complete.
+
+Retention expires entries after 14 days when the next report is archived.
+There is no background deletion guarantee during inactivity. Only matching owned
+archive directories are removed; shared Docker images/cache are untouched.
+The archive is locked across concurrent writers, capped at 512 MiB, and reserves
+16 MiB free disk space. A native JSON is limited to 64 MiB. Capacity failure
+blocks the run rather than deleting unexpired reports. Expired entries are
+removed before admission. Interrupted `.pending-*` directories are never blindly
+deleted: inspect and remove them as the runner administrator after confirming no
+writer is active. Archive write failures block success but still attempt all
+resource cleanup. Public logs expose only fixed stage/reason codes, validated
+Engine/Compose version strings and numeric storage budgets. Worker stage markers
+distinguish OpenAPI, seed, AF and validation failures without emitting stderr.
+
+Runner acceptance: dispatch the trusted feature; inspect `zap-details.json` for
+privacy and identity, SSH-check report permissions/content/retention, ensure all
+owned Docker resources are removed, and verify monitor findings plus fail-closed
+archive/preflight/cleanup failures in gate. Cold/warm acceptance remains separate.
