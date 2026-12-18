@@ -77,7 +77,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: security-sca-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REPORT_DIR }}/publish/*.json
+          path: ${{ env.REPORT_DIR }}/publish/*
           if-no-files-found: error
           retention-days: 14
 
@@ -141,7 +141,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: security-sast-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REPORT_DIR }}/publish/*.json
+          path: ${{ env.REPORT_DIR }}/publish/*
           if-no-files-found: error
           retention-days: 14
 
@@ -212,7 +212,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: security-secrets-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REPORT_DIR }}/publish/*.json
+          path: ${{ env.REPORT_DIR }}/publish/*
           if-no-files-found: error
           retention-days: 14
 
@@ -251,7 +251,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: security-trivy-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REPORT_DIR }}/publish/*.json
+          path: ${{ env.REPORT_DIR }}/publish/*
           if-no-files-found: error
           retention-days: 14
 
@@ -290,7 +290,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: security-zap-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.REPORT_DIR }}/publish/*.json
+          path: ${{ env.REPORT_DIR }}/publish/*
           if-no-files-found: error
           retention-days: 14
 

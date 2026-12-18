@@ -60,7 +60,7 @@ def aggregate(root, jobs, downloads, run_id, run_attempt, commit_sha):
             try:
                 # Details are ignored; extra summary copies/identities are invalid.
                 summaries = [p for p in directory.rglob("*.json")
-                             if not p.name.endswith("-details.json")]
+                             if not p.name.endswith(("-details.json", "-findings.json"))]
                 require(summaries == [path])
                 identity = dict(run_id=run_id, run_attempt=run_attempt, commit_sha=commit_sha)
                 count, code = load_summary(path, scanner, identity)

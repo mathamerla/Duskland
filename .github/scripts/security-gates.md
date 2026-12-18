@@ -160,3 +160,7 @@ The fifth scanner, `zap`, scans only an isolated disposable API with seeded data
 The pipeline has five scanner jobs, `security-summary` and `security-gate`.
 See [DAST lifecycle, limits, private triage and runner acceptance](../../docs/dast.md).
 ZAP details remain private even for private repositories; only its v2 summary is uploaded.
+
+## SEC-09 reporting update
+
+See [actionable reporting](../../docs/security-reporting.md) for the current public report contract. This supersedes earlier minimal-report and four-rule ZAP allowlist descriptions; gate v2 and scan isolation remain unchanged.

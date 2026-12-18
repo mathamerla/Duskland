@@ -120,31 +120,6 @@ def validate_trivy(report, expected_image_id):
     return len(vulnerabilities)
 
 
-# Reviewed rule identifiers from https://www.zaproxy.org/docs/alerts/<id>/.
-# Names and alertRef are never copied from native reports.
-ZAP_PUBLIC_RULES = frozenset(('10020', '10021', '10038', '10049'))
-
-
-def zap_details(report):
-    validate('zap', report)
-    rows = {}
-    withheld = 0
-    for alert in report['site'][0]['alerts']:
-        rule = alert['pluginid']
-        risk, confidence = alert.get('riskcode'), alert.get('confidence')
-        require(type(risk) is str and risk in ('0', '1', '2', '3'))
-        require(type(confidence) is str and confidence in ('0', '1', '2', '3', '4'))
-        if rule not in ZAP_PUBLIC_RULES:
-            withheld += 1
-            continue
-        key = (rule, risk, confidence)
-        rows[key] = rows.get(key, 0) + len(alert['instances'])
-    return {'schema_version': 1, 'withheld_groups': withheld,
-            'alerts': [{'rule_id': rule, 'risk': int(risk), 'confidence': int(confidence),
-                        'instance_count': count}
-                       for (rule, risk, confidence), count in sorted(rows.items())]}
-
-
 def publish(scanner, directory, private=False):
     directory = Path(directory)
     # A fresh directory is created per job/attempt. No fallback to previous reports.
@@ -190,19 +165,18 @@ def publish(scanner, directory, private=False):
     require(re.fullmatch(r"[0-9a-f]{40}", identity["commit_sha"]) is not None)
     payload = {"schema_version": 2, **identity, "scanner": scanner,
                "scanner_exit_code": exit_code, "finding_count": count}
-    if scanner == "zap":
-        safe = {**identity, **zap_details(report)}
-        with (directory / 'publish/zap-details.json').open('x') as output:
-            json.dump(safe, output, allow_nan=False)
-    if private and scanner != "zap":
-        if scanner == "secrets":
-            # Never include Match, Secret, commit messages, authors or unknown fields.
-            report = [{key: item[key] for key in ("RuleID", "File", "StartLine")}
-                      for item in report]
-        details = directory / "publish" / f"{scanner}-details.json"
-        with details.open("x") as output:
-            json.dump(report, output, indent=2, allow_nan=False)
-            output.write("\n")
+    # Load by path so direct invocation and import-based validators use the same renderer.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('security_readable', Path(__file__).with_name('security-readable.py'))
+    readable = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(readable)
+    status = ('completed' if exit_code == 0 or (scanner == 'secrets' and exit_code == 2)
+              else 'partial' if scanner == 'sast' and exit_code == 3 else 'execution_failed')
+    markdown = readable.publish(scanner, report, directory / 'publish', identity, status)
+    summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary_path:
+        with open(summary_path, 'a') as summary:
+            summary.write(markdown)
     target = directory / "publish" / f"{scanner}.json"
     with target.open("x") as output:
         json.dump(payload, output, indent=2, allow_nan=False)

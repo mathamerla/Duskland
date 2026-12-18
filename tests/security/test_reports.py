@@ -51,8 +51,9 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.output("secrets"), {
             "scanner": "secrets", "scanner_exit_code": 2, "finding_count": 1,
             "schema_version": 2, "run_id": "123", "run_attempt": "2", "commit_sha": "a" * 40})
-        details = json.loads((self.directory / "publish/secrets-details.json").read_text())
-        self.assertEqual(details, [{"RuleID": "test", "File": "test.txt", "StartLine": 1}])
+        details = json.loads((self.directory / "publish/secrets-findings.json").read_text())
+        self.assertEqual(details["findings"][0]["location"], "test.txt:1")
+        self.assertNotIn("FICTIONAL", json.dumps(details))
 
     def test_summary_contract_does_not_depend_on_visibility(self):
         for scanner, payload in (
@@ -68,7 +69,7 @@ class ReportTests(unittest.TestCase):
                 (self.directory / f"publish/{scanner}.json").unlink()
                 reports.publish(scanner, self.directory, private=True)
                 self.assertEqual(self.output(scanner), public)
-                self.assertEqual(json.loads((self.directory / f"publish/{scanner}-details.json").read_text()), payload)
+                self.assertEqual(json.loads((self.directory / f"publish/{scanner}-findings.json").read_text())["findings"], [])
 
     def test_gitleaks_rejects_exit_code_and_report_disagreement(self):
         finding = {"RuleID": "test", "File": "test.txt", "StartLine": 1}

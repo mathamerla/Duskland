@@ -194,3 +194,7 @@ Runner acceptance: dispatch the trusted feature; inspect `zap-details.json` for
 privacy and identity, SSH-check report permissions/content/retention, ensure all
 owned Docker resources are removed, and verify monitor findings plus fail-closed
 archive/preflight/cleanup failures in gate. Cold/warm acceptance remains separate.
+
+## SEC-09 reporting update
+
+See [actionable reporting](security-reporting.md) for the current public report contract. This supersedes earlier minimal-report and four-rule ZAP allowlist descriptions; gate v2 and scan isolation remain unchanged.
