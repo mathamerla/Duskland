@@ -46,7 +46,7 @@ class ZapTests(unittest.TestCase):
 
     def test_clean_requires_completion_and_never_publishes_private_details(self):
         self.publish(private=True)
-        self.assertEqual(sorted(p.name for p in (self.root / 'publish').iterdir()), ['zap-details.json', 'zap.json'])
+        self.assertEqual(sorted(p.name for p in (self.root / 'publish').iterdir()), ['zap-findings.html', 'zap-findings.json', 'zap-findings.md', 'zap.json'])
         data = json.loads((self.root / 'publish/zap.json').read_text())
         self.assertEqual(data['finding_count'], 0)
         self.assertNotIn('api:8080', json.dumps(data))

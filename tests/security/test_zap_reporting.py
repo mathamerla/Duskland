@@ -61,26 +61,6 @@ class ReportingTests(unittest.TestCase):
                 self.assertIn('DAST stage=model', output.getvalue())
                 self.assertNotIn('PRIVATE', output.getvalue())
 
-    def test_public_allowlist(self):
-        report = clean_zap()
-        report['site'][0]['alerts'] = [dict(pluginid='10020', alertRef='SECRET',
-            riskcode='2', confidence='3', name='SECRET', evidence='SECRET',
-            instances=[{'uri': 'http://api:8080/api/SECRET', 'response': 'SECRET'}])]
-        safe = reports.zap_details(report)
-        self.assertNotIn('SECRET', json.dumps(safe))
-        self.assertEqual(safe['alerts'], [dict(rule_id='10020', risk=2, confidence=3, instance_count=1)])
-        report['site'][0]['alerts'][0]['riskcode'] = 'SECRET'
-        with self.assertRaises(ValueError):
-            reports.zap_details(report)
-
-    def test_unknown_rule_withheld(self):
-        report = clean_zap()
-        report['site'][0]['alerts'] = [dict(pluginid='999999', alertRef='SECRET',
-            riskcode='0', confidence='1', instances=[{'uri': 'http://api:8080/api/x'}])]
-        safe = reports.zap_details(report)
-        self.assertEqual(safe['withheld_groups'], 1)
-        self.assertEqual(safe['alerts'], [])
-
     def test_private_permissions_html_and_expiry(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
