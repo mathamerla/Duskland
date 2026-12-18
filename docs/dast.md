@@ -166,14 +166,18 @@ absolute path outside the checkout and RUNNER_TEMP, owned by that account with
 mode 0700. Use a dedicated runner account; other jobs under that UID and Docker
 administrators are trusted. Never serve this directory or upload its contents.
 Each `<run>-<attempt>-<sha>` directory contains `report.json`, an escaped static
-`report.html` view of the entire JSON, and `identity.json`; files are 0600 and
+`report.html` view of the entire JSON, and `identity.json` plus `status.json`; files are 0600 and
 directories 0700. Runtime configuration, disposable credentials and logs are
 excluded. SSH into the runner as that account, locate the exact identity, and
 read JSON or securely copy HTML to a trusted machine for manual triage.
-An archived report can be from an incomplete scan: always verify the workflow
-result and v2 completion evidence before interpreting it as complete.
+An archived report can be from an incomplete scan. `status.json` records whether
+the worker returned successfully, resource cleanup succeeded, and the completion
+record was saved, plus the failed scan stage when applicable. Archiving runs
+after resource cleanup, including on failure. These diagnostic flags do not
+replace v2 publisher validation: check the workflow and validated v2 report
+before interpreting the scan as complete.
 
-Retention expires entries after 14 days when the next report is archived.
+Retention is opportunistic: entries expire after 14 days when the next report is archived.
 There is no background deletion guarantee during inactivity. Only matching owned
 archive directories are removed; shared Docker images/cache are untouched.
 The archive is locked across concurrent writers, capped at 512 MiB, and reserves
@@ -183,7 +187,7 @@ removed before admission. Interrupted `.pending-*` directories are never blindly
 deleted: inspect and remove them as the runner administrator after confirming no
 writer is active. Archive write failures block success but still attempt all
 resource cleanup. Public logs expose only fixed stage/reason codes, validated
-Engine/Compose version strings and numeric storage budgets. Worker stage markers
+normalized numeric Engine/Compose versions (distribution suffixes are accepted) and numeric storage budgets. Worker stage markers
 distinguish OpenAPI, seed, AF and validation failures without emitting stderr.
 
 Runner acceptance: dispatch the trusted feature; inspect `zap-details.json` for

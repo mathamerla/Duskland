@@ -21,7 +21,7 @@ def secure_directory(path):
         raise ValueError('Unsafe archive directory')
 
 
-def archive(raw, identity, root):
+def archive(raw, identity, root, status=None):
     root = Path(root)
     if not root.is_absolute() or root.is_symlink():
         raise ValueError('Unsafe archive path')
@@ -67,7 +67,10 @@ def archive(raw, identity, root):
         json.loads(content)  # Partial/invalid JSON must never be presented as a report.
         document = '<!doctype html><meta charset="utf-8"><title>Private DAST report</title><pre>' + html.escape(content) + '</pre>'
         payloads = {'report.json': content, 'report.html': document,
-                    'identity.json': json.dumps(identity)}
+                    'identity.json': json.dumps(identity),
+                    'status.json': json.dumps(status or {
+                        'worker_completed': False, 'cleanup_completed': False,
+                        'completion_record_saved': False, 'failure_stage': 'unknown'})}
         size = sum(len(v.encode()) for v in payloads.values())
         if size > MAX_BYTES:
             raise ValueError('Archive capacity exceeded')

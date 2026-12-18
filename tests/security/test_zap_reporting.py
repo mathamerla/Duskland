@@ -1,4 +1,6 @@
 """Privacy, access, capacity and retention regressions for SEC-08.1."""
+import contextlib
+import io
 import importlib.util
 import json
 import os
@@ -18,6 +20,47 @@ archive, reports = load('zap-archive'), load('report')
 IDENTITY = {'run_id': '123', 'run_attempt': '1', 'commit_sha': 'a' * 40}
 
 class ReportingTests(unittest.TestCase):
+    def test_distribution_versions_and_safe_logging(self):
+        orchestrator = load('zap')
+        for value, expected in [('2.40.3+ds1-0ubuntu1', (2, 40, 3)),
+                                ('v2.40.3', (2, 40, 3)),
+                                ('29.1.3-0ubuntu1~24.04.1', (29, 1, 3))]:
+            self.assertEqual(orchestrator.normalized_version(value), expected)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            orchestrator.log_version('compose', '2.40.3+ds1-0ubuntu1', (2, 24, 4))
+        self.assertEqual(output.getvalue(), 'DAST compose_version=2.40.3\n')
+        for value in ('2.40', '2.40.3 SECRET', '2.40.3+foo\nSECRET', '2.40.3+', 'garbage'):
+            with self.assertRaises(ValueError):
+                orchestrator.normalized_version(value)
+        with self.assertRaises(ValueError):
+            orchestrator.log_version('compose', '2.24.3+ds1', (2, 24, 4))
+
+    def test_archive_records_scan_and_cleanup_failures(self):
+        orchestrator = load('zap')
+        for cleanup_failed in (False, True):
+            with self.subTest(cleanup_failed=cleanup_failed), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                (directory / 'raw').mkdir()
+                def failed_model(*args, **kwargs):
+                    (directory / 'raw/zap/report.json').write_text('{}')
+                    raise RuntimeError('PRIVATE')
+                output = io.StringIO()
+                with patch.object(orchestrator, 'context', return_value=(directory, 'dast-test')), \
+                     patch.dict(os.environ, {'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1',
+                         'GITHUB_SHA': 'a' * 40, 'DAST_PRIVATE_REPORT_ROOT': str(directory / 'archive')}), \
+                     patch.object(orchestrator, 'command', side_effect=['29.1.3-0ubuntu1', '2.40.3+ds1-0ubuntu1']), \
+                     patch.object(orchestrator, 'compose', side_effect=failed_model), \
+                     patch.object(orchestrator, 'cleanup', side_effect=RuntimeError('PRIVATE') if cleanup_failed else None) as cleanup, \
+                     contextlib.redirect_stdout(output):
+                    self.assertEqual(orchestrator.scan(), 1)
+                cleanup.assert_called_once()
+                status = json.loads(next((directory / 'archive').glob('*/status.json')).read_text())
+                self.assertEqual(status, {'worker_completed': False, 'cleanup_completed': not cleanup_failed,
+                                         'completion_record_saved': False, 'failure_stage': 'model'})
+                self.assertIn('DAST stage=model', output.getvalue())
+                self.assertNotIn('PRIVATE', output.getvalue())
+
     def test_public_allowlist(self):
         report = clean_zap()
         report['site'][0]['alerts'] = [dict(pluginid='10020', alertRef='SECRET',
@@ -48,7 +91,7 @@ class ReportingTests(unittest.TestCase):
             archive.archive(raw, IDENTITY, root)
             entry = next(p for p in root.iterdir() if p.is_dir())
             self.assertEqual(entry.stat().st_mode & 0o777, 0o700)
-            self.assertEqual(set(p.name for p in entry.iterdir()), {'report.json', 'report.html', 'identity.json'})
+            self.assertEqual(set(p.name for p in entry.iterdir()), {'report.json', 'report.html', 'identity.json', 'status.json'})
             self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in entry.iterdir()))
             self.assertNotIn('<script>', (entry / 'report.html').read_text())
             os.utime(entry, (0, 0))

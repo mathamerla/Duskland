@@ -23,6 +23,19 @@ def require(value):
         raise ValueError('Unsafe DAST configuration')
 
 
+def normalized_version(value):
+    # Distribution/build suffixes are accepted but never echoed to public logs.
+    match = re.fullmatch(r'v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+][0-9A-Za-z][0-9A-Za-z.+~-]*)?', value.strip())
+    require(match is not None)
+    return tuple(int(part) for part in match.groups())
+
+
+def log_version(component, value, minimum):
+    version = normalized_version(value)
+    require(version >= minimum)
+    print('DAST ' + component + '_version=' + '.'.join(map(str, version)), flush=True)
+
+
 def command(args, env=None, timeout=120):
     result = subprocess.run(args, env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, timeout=timeout)
@@ -129,9 +142,7 @@ def preflight(directory):
           + ' docker_required_bytes=' + str(minimum)
           + ' temp_available_bytes=' + str(temp_free)
           + ' temp_required_bytes=' + str(CONTRACT['warm_free_bytes']), flush=True)
-    version = info['ServerVersion']
-    require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version))
-    print('DAST engine_version=' + version, flush=True)
+    log_version('engine', info['ServerVersion'], (28, 0, 0))
     require(docker_free >= minimum and temp_free >= CONTRACT['warm_free_bytes'])
     return result
 
@@ -161,10 +172,9 @@ def scan():
         print('DAST stage=' + stage, flush=True)
     try:
         progress('engine')
-        require(int(command(['docker', 'version', '--format', '{{.Server.Version}}']).split('.')[0]) >= 28)
-        version = command(['docker', 'compose', 'version', '--short']).strip()
-        require(re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+', version))
-        print('DAST compose_version=' + version, flush=True)
+        log_version('engine', command(['docker', 'version', '--format', '{{.Server.Version}}']), (28, 0, 0))
+        progress('compose')
+        log_version('compose', command(['docker', 'compose', 'version', '--short']), (2, 24, 4))
         progress('model')
         config = json.loads(compose(env, project, 'config', '--format', 'json'))
         validate_config(config, project, work)
@@ -211,22 +221,13 @@ def scan():
             pass
         print('::error::DAST reason=' + stage + '_failed')
     finally:
-        try:
-            if (work / 'report.json').exists():
-                progress('archive')
-                spec = importlib.util.spec_from_file_location('zap_archive', ROOT / '.github/scripts/security-zap-archive.py')
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                module.archive(raw, identity, os.environ.get('DAST_PRIVATE_REPORT_ROOT',
-                               str(Path.home() / '.local/state/duskland-dast-reports')))
-            elif code == 0:
-                raise ValueError('Missing report')
-        except Exception:
-            code = 1
-            print('::error::DAST reason=archive_failed')
+        worker_completed = code == 0
+        failure_stage = None if worker_completed else stage
+        cleanup_completed = False
         try:
             progress('cleanup')
             cleanup(directory, project)
+            cleanup_completed = True
             if code == 0:
                 evidence = json.loads((work / 'completion.json').read_text())
                 evidence['cleanup_completed'] = True
@@ -235,6 +236,23 @@ def scan():
         except Exception:
             code = 1
             print('::error::DAST cleanup or completion validation failed.')
+        try:
+            if (work / 'report.json').exists():
+                progress('archive')
+                spec = importlib.util.spec_from_file_location('zap_archive', ROOT / '.github/scripts/security-zap-archive.py')
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                module.archive(raw, identity, os.environ.get('DAST_PRIVATE_REPORT_ROOT',
+                               str(Path.home() / '.local/state/duskland-dast-reports')),
+                               status={'worker_completed': worker_completed,
+                                       'cleanup_completed': cleanup_completed,
+                                       'completion_record_saved': (raw / 'completion.json').is_file(),
+                                       'failure_stage': failure_stage})
+            elif code == 0:
+                raise ValueError('Missing report')
+        except Exception:
+            code = 1
+            print('::error::DAST reason=archive_failed')
         (raw / 'exit-code').write_text(str(code))
     return code
 
