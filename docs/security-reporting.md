@@ -1,6 +1,6 @@
 # Actionable security reports (SEC-09)
 
-Each scanner job appends a severity overview and up to 50 instances to its GitHub
+Each scanner job appends a severity overview and up to 50 finding groups to its GitHub
 Actions Job Summary. Download that job's `security-<scanner>-<run>-<attempt>`
 artifact and open `<scanner>-findings.html` locally for every instance. JSON and
 Markdown versions accompany it. Artifacts expire after 14 days. No SSH is
@@ -13,13 +13,17 @@ inspectable. NuGet and Trivy include package versions and advisories; fixed
 versions appear when supplied. Missing fields read `Not provided`; severity is
 `UNKNOWN` when the source supplies none. Semgrep severity labels retain their
 native meaning. Gitleaks does not supply severity, so it remains `UNKNOWN`.
+Groups are ordered by severity before applying the summary limit. Repeated rules
+with the same severity, package/version and confidence share a group; HTML lets
+you expand each group to inspect every instance. JSON retains every instance.
 Instance counts are not unique vulnerabilities or CVEs; the machine v2 counter
 keeps its existing scanner-specific semantics.
 
 Only selected fields are projected. Gitleaks Secret/Match, authors, arbitrary
 fields, Semgrep code snippets, ZAP attacks, response bodies, raw logs, environment
 and runtime dumps are excluded. Known Gitleaks secret values are removed even
-when repeated in a path or description. Credential assignments, authorization
+when repeated in a path or description. Credential assignments (including compound names such as `access_token`,
+`refreshToken` and `client_secret`), authorization
 and cookie headers, private keys, common token forms, URL credentials and email
 addresses are redacted. All ZAP query values are hidden while retaining the path
 and parameter names; values of sensitive parameters are removed from repeated

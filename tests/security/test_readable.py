@@ -72,3 +72,63 @@ class ReadableTests(unittest.TestCase):
         clean = json.loads(self.render('secrets', [])['.json'])
         self.assertEqual(clean['instance_count'], 0)
         self.assertEqual(clean['status'], 'completed')
+
+    def test_compound_secret_names_are_redacted_in_published_reports(self):
+        names = ('access_token', 'refresh_token', 'client_secret', 'accessToken',
+                 'refreshToken', 'client-secret', 'db_password', 'session_id', 'X-Api-Key')
+        for name in names:
+            for evidence in (json.dumps({name: 'SYNTHETIC_SECRET_VALUE'}),
+                             f'{name}=SYNTHETIC_SECRET_VALUE',
+                             json.dumps({name: 'prefix\"SYNTHETIC_SECRET_VALUE'})):
+                with self.subTest(name=name, evidence=evidence):
+                    report = clean_zap()
+                    report['site'][0]['alerts'] = [dict(pluginid='1', name='Test alert',
+                        riskcode='2', confidence='2', instances=[dict(
+                            uri='http://api:8080/api/products', param='body', evidence=evidence)])]
+                    outputs = self.render('zap', report)
+                    for output in outputs.values():
+                        self.assertNotIn('SYNTHETIC_SECRET_VALUE', output)
+                    finding = json.loads(outputs['.json'])['findings'][0]
+                    self.assertIn(name, finding['evidence'])
+                    self.assertEqual(finding['location'], 'http://api:8080/api/products')
+                    self.assertIn('[REDACTED]', finding['evidence'])
+
+    def test_summary_groups_repeated_alerts_and_prioritizes_high_severity(self):
+        report = clean_zap()
+        report['site'][0]['alerts'] = [dict(pluginid='1', name='Repeated low alert',
+            riskcode='1', confidence='2', instances=[dict(
+                uri=f'http://api:8080/api/products/{i}', method='GET') for i in range(60)]),
+            dict(pluginid='2', name='High severity alert', riskcode='3', confidence='2',
+                 instances=[dict(uri='http://api:8080/api/stocks', method='POST')])]
+        outputs = self.render('zap', report)
+        markdown = outputs['.md']
+        self.assertEqual(markdown.count('Repeated low alert'), 1)
+        self.assertIn('| 60 |', markdown)
+        self.assertLess(markdown.index('High severity alert'), markdown.index('Repeated low alert'))
+        self.assertLess(outputs['.html'].index('High severity alert'), outputs['.html'].index('Repeated low alert'))
+        data = json.loads(outputs['.json'])
+        self.assertEqual(data['instance_count'], 61)
+        self.assertEqual(data['severity_counts'], {'LOW':60, 'HIGH':1})
+        self.assertEqual(len(data['findings']), 61)
+        for i in range(60):
+            self.assertIn(f'http://api:8080/api/products/{i}</summary>', outputs['.html'])
+
+    def test_summary_limit_applies_after_severity_sort_and_grouping(self):
+        report = {'results': [dict(check_id=f'low-{i:02}', path='a.cs', start={'line':i + 1},
+                                  extra=dict(severity='INFO', message='Info')) for i in range(60)]}
+        report['results'].append(dict(check_id='critical-rule', path='b.cs', start={'line':2},
+                                      extra=dict(severity='ERROR', message='Danger')))
+        outputs = self.render('sast', report)
+        lines = [line for line in outputs['.md'].splitlines() if line.startswith('| ')]
+        self.assertIn('critical-rule', lines[2])
+        self.assertEqual(len(lines), 52)  # heading, separator, 50 groups
+        self.assertIn('11 further groups', outputs['.md'])
+        self.assertEqual(len(json.loads(outputs['.json'])['findings']), 61)
+
+    def test_grouping_keeps_packages_versions_and_confidence_separate(self):
+        base = dict(rule='CVE-1', title='Shared advisory', severity='HIGH', location='image')
+        rows = [{**base, 'package':'a', 'installed_version':'1'},
+                {**base, 'package':'b', 'installed_version':'1'},
+                {**base, 'package':'a', 'installed_version':'2'},
+                {**base, 'package':'a', 'installed_version':'1', 'confidence':'Low'}]
+        self.assertEqual(len(readable.grouped_findings(rows)), 4)

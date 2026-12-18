@@ -6,6 +6,24 @@ import re
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
 SENSITIVE = r'(?:password|passwd|pwd|token|secret|api[_-]?key|authorization|cookie|credential|session|access[_-]?key|private[_-]?key)'
+# Match the entire identifier: a word boundary before 'token' misses access_token,
+# refreshToken and client-secret. Keep the original name and redact only its value.
+SENSITIVE_NAME = r'[A-Za-z0-9_-]*' + SENSITIVE + r'[A-Za-z0-9_-]*'
+SEVERITY_ORDER = {name: index for index, name in enumerate(
+    ('CRITICAL', 'HIGH', 'ERROR', 'MEDIUM', 'WARNING', 'LOW', 'INFORMATIONAL', 'INFO', 'UNKNOWN'))}
+
+
+def grouped_findings(rows):
+    groups = {}
+    for row in rows:
+        # Package/version and confidence distinguish findings needing different triage.
+        key = tuple(str(row.get(k, '')) for k in
+                    ('severity', 'rule', 'title', 'package', 'installed_version', 'fixed_version', 'confidence'))
+        groups.setdefault(key, []).append(row)
+    return sorted(groups.values(), key=lambda group: (
+        SEVERITY_ORDER.get(str(group[0]['severity']).upper(), len(SEVERITY_ORDER)),
+        str(group[0]['rule']), str(group[0].get('package', '')), str(group[0]['title'])))
+
 
 def redact(value, secrets=()):
     text = str(value if value is not None else 'Not provided')
@@ -15,7 +33,7 @@ def redact(value, secrets=()):
     text = re.sub(r'-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----', '[REDACTED]', text, flags=re.S)
     text = re.sub(r'(?im)\b(?:Authorization|Cookie|Set-Cookie)\s*:[^\r\n]*', '[REDACTED HEADER]', text)
     text = re.sub(r'(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+', '[REDACTED]', text)
-    text = re.sub(r'(?i)(["\']?\b' + SENSITIVE + r'["\']?\s*[:=]\s*)(?:"[^"]*"|\'[^\']*\'|[^\s&,;<>]+)', r'\1[REDACTED]', text)
+    text = re.sub(r'(?i)(["\']?\b' + SENSITIVE_NAME + r'["\']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^\s&,;<>]+)', r'\1[REDACTED]', text)
     text = re.sub(r'(?i)(https?://)[^/@\s]+:[^/@\s]+@', r'\1[REDACTED]@', text)
     text = re.sub(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', '[REDACTED EMAIL]', text)
     text = re.sub(r'\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b', '[REDACTED]', text)
@@ -98,20 +116,27 @@ def publish(scanner, report, directory, identity, status):
     stem.with_suffix('.json').write_text(json.dumps(payload, indent=2, allow_nan=False) + '\n')
     esc = lambda value: html.escape(str(value if value is not None else 'Not provided'), quote=True)
     overview = f'{scanner}: {status}; {len(rows)} instances; severity {counts}'
+    groups = grouped_findings(rows)
     sections = []
-    for row in rows:
-        fields = ''.join(f'<dt>{esc(k)}</dt><dd><pre>{esc(v)}</pre></dd>' for k, v in row.items())
-        sections.append(f'<details><summary>{esc(row["severity"])} — {esc(row["title"])} — {esc(row["location"])}</summary><dl>{fields}</dl></details>')
+    for group in groups:
+        first = group[0]
+        instances = []
+        for row in group:
+            fields = ''.join(f'<dt>{esc(k)}</dt><dd><pre>{esc(v)}</pre></dd>' for k, v in row.items())
+            instances.append(f'<details><summary>{esc(row["location"])}</summary><dl>{fields}</dl></details>')
+        sections.append(f'<details><summary>{esc(first["severity"])} — {esc(first["title"])} — {len(group)} instances</summary>' + ''.join(instances) + '</details>')
     stem.with_suffix('.html').write_text('<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><title>Security findings</title><style>body{font:16px sans-serif;max-width:1000px;margin:2em auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}details{padding:1em;border-bottom:1px solid #bbb}</style><h1>' + esc(overview) + '</h1><p>' + esc(identity) + '</p>' + ''.join(sections))
     # HTML entities also neutralize Markdown, workflow commands, links and table delimiters.
     def md(value):
         return ''.join(f'&#{ord(c)};' if c in '\\`*_{}[]<>()#+!|&\r\n' else c for c in esc(value))
     lines = [f'### {scanner} findings', '', md(overview), '',
              f'Download security-{scanner} artifact and open {scanner}-findings.html for every instance.', '',
-             '| Severity | Finding | Location |', '| --- | --- | --- |']
-    for row in rows[:50]:
-        lines.append('| ' + ' | '.join(md(row[k]) for k in ('severity', 'title', 'location')) + ' |')
-    if len(rows) > 50: lines += ['', f'{len(rows) - 50} further instances in the artifact.']
+             '| Severity | Finding | Instances | Example location |', '| --- | --- | ---: | --- |']
+    for group in groups[:50]:
+        row = group[0]
+        lines.append('| ' + ' | '.join((md(row['severity']), md(row['title']),
+                                        str(len(group)), md(row['location']))) + ' |')
+    if len(groups) > 50: lines += ['', f'{len(groups) - 50} further groups in the artifact.']
     markdown = '\n'.join(lines) + '\n'
     stem.with_suffix('.md').write_text(markdown)
     return markdown
