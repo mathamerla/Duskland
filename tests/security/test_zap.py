@@ -46,7 +46,7 @@ class ZapTests(unittest.TestCase):
 
     def test_clean_requires_completion_and_never_publishes_private_details(self):
         self.publish(private=True)
-        self.assertEqual([p.name for p in (self.root / 'publish').iterdir()], ['zap.json'])
+        self.assertEqual(sorted(p.name for p in (self.root / 'publish').iterdir()), ['zap-details.json', 'zap.json'])
         data = json.loads((self.root / 'publish/zap.json').read_text())
         self.assertEqual(data['finding_count'], 0)
         self.assertNotIn('api:8080', json.dumps(data))
@@ -208,7 +208,7 @@ class ZapTests(unittest.TestCase):
         self.assertEqual(calls.call_count, 3)
 
     def test_cold_storage_preflight_fails_before_download_and_retains_measurement(self):
-        replies = ['unix:///var/run/docker.sock', '', json.dumps({'DockerRootDir': '/docker', 'ServerVersion': '29'})]
+        replies = ['unix:///var/run/docker.sock', '', json.dumps({'DockerRootDir': '/docker', 'ServerVersion': '29.0.0'})]
         with patch.dict(os.environ, {'DOCKER_HOST': ''}), patch.object(orchestrator, 'command', side_effect=replies), \
              patch.object(orchestrator.shutil, 'disk_usage', return_value=SimpleNamespace(free=3 * 1024**3)):
             with self.assertRaises(ValueError):
@@ -219,7 +219,7 @@ class ZapTests(unittest.TestCase):
 
     def test_warm_preflight_does_not_claim_cold_validation(self):
         row = json.dumps({'Digest': orchestrator.ZAP_IMAGE.split('@')[1]})
-        replies = ['unix:///var/run/docker.sock', row, json.dumps({'DockerRootDir': '/docker', 'ServerVersion': '29'})]
+        replies = ['unix:///var/run/docker.sock', row, json.dumps({'DockerRootDir': '/docker', 'ServerVersion': '29.0.0'})]
         with patch.dict(os.environ, {'DOCKER_HOST': ''}), patch.object(orchestrator, 'command', side_effect=replies), \
              patch.object(orchestrator.shutil, 'disk_usage', return_value=SimpleNamespace(free=3 * 1024**3)):
             self.assertTrue(orchestrator.preflight(self.root)['image_cached'])

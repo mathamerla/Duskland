@@ -1,4 +1,5 @@
 """Host-side disposable DAST orchestration. Never print subprocess output/config."""
+import importlib.util
 import hashlib
 import json
 import os
@@ -20,6 +21,19 @@ ZAP_IMAGE = 'ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50
 def require(value):
     if not value:
         raise ValueError('Unsafe DAST configuration')
+
+
+def normalized_version(value):
+    # Distribution/build suffixes are accepted but never echoed to public logs.
+    match = re.fullmatch(r'v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+][0-9A-Za-z][0-9A-Za-z.+~-]*)?', value.strip())
+    require(match is not None)
+    return tuple(int(part) for part in match.groups())
+
+
+def log_version(component, value, minimum):
+    version = normalized_version(value)
+    require(version >= minimum)
+    print('DAST ' + component + '_version=' + '.'.join(map(str, version)), flush=True)
 
 
 def command(args, env=None, timeout=120):
@@ -100,6 +114,8 @@ def cleanup(directory, project):
         if result and result.strip():
             failures.append(resource + '_remaining')
     if failures:
+        for failure in failures:
+            print('::error::DAST reason=cleanup_' + failure, flush=True)
         # Keep runtime/credentials and diagnostics for recovery; no raw output is emitted.
         (directory / 'raw/cleanup-status.json').write_text(json.dumps({'failures': failures}))
         raise RuntimeError('DAST cleanup incomplete')
@@ -122,6 +138,11 @@ def preflight(directory):
               'runner_temp_free_bytes': temp_free, 'required_docker_free_bytes': minimum,
               'server_version': info['ServerVersion']}
     (directory / 'raw/preflight.json').write_text(json.dumps(result))
+    print('DAST storage docker_available_bytes=' + str(docker_free)
+          + ' docker_required_bytes=' + str(minimum)
+          + ' temp_available_bytes=' + str(temp_free)
+          + ' temp_required_bytes=' + str(CONTRACT['warm_free_bytes']), flush=True)
+    log_version('engine', info['ServerVersion'], (28, 0, 0))
     require(docker_free >= minimum and temp_free >= CONTRACT['warm_free_bytes'])
     return result
 
@@ -144,19 +165,32 @@ def scan():
         shutil.copyfile(ROOT / '.github/zap' / source, work / source)
     (work / 'identity.json').write_text(json.dumps(identity))
     code = 1
+    stage = 'engine'
+    def progress(value):
+        nonlocal stage
+        stage = value
+        print('DAST stage=' + stage, flush=True)
     try:
-        require(int(command(['docker', 'version', '--format', '{{.Server.Version}}']).split('.')[0]) >= 28)
+        progress('engine')
+        log_version('engine', command(['docker', 'version', '--format', '{{.Server.Version}}']), (28, 0, 0))
+        progress('compose')
+        log_version('compose', command(['docker', 'compose', 'version', '--short']), (2, 24, 4))
+        progress('model')
         config = json.loads(compose(env, project, 'config', '--format', 'json'))
         validate_config(config, project, work)
+        progress('storage')
         readiness = preflight(directory)
+        progress('pull')
         pull_started = time.monotonic()
         command(['docker', 'pull', ZAP_IMAGE], timeout=CONTRACT['pull_seconds'])
         readiness['pull_elapsed_seconds'] = time.monotonic() - pull_started
         (raw / 'preflight.json').write_text(json.dumps(readiness))
         compose(env, project, 'pull', 'postgres', timeout=300)
+        progress('build')
         compose(env, project, 'build', 'api', timeout=600)
         image_id = command(['docker', 'image', 'inspect', env_values['DUSKLAND_IMAGE_TAG_FULL'],
                             '--format', '{{.Id}}']).strip()
+        progress('start_migrate_health')
         compose(env, project, 'up', '-d', 'api', 'zap', timeout=180)
         # Inspect actual resources rather than trusting only the merged model.
         for service in ('api', 'postgres', 'migrate', 'zap'):
@@ -170,17 +204,30 @@ def scan():
         for network in ('application', 'scan'):
             info = json.loads(command(['docker', 'network', 'inspect', project + '_' + network]))[0]
             require(info['Internal'] and info['Options']['com.docker.network.bridge.gateway_mode_ipv4'] == 'isolated')
+        progress('seed_af_validation')
         compose(env, project, 'exec', '-T', 'zap', 'python3', '/zap/wrk/worker.py', timeout=CONTRACT['worker_seconds'])
         code = 0
     except Exception:
+        if stage == 'seed_af_validation':
+            try:
+                worker_stage = (work / 'stage.txt').read_text()
+                if worker_stage in ('health', 'openapi', 'seed', 'af', 'validation'):
+                    stage = worker_stage
+            except OSError:
+                pass
         try:
             (raw / 'scanner.log').write_text(compose(env, project, 'logs', '--no-color', timeout=15))
         except Exception:
             pass
-        print('::error::DAST execution failed; raw diagnostics withheld.')
+        print('::error::DAST reason=' + stage + '_failed')
     finally:
+        worker_completed = code == 0
+        failure_stage = None if worker_completed else stage
+        cleanup_completed = False
         try:
+            progress('cleanup')
             cleanup(directory, project)
+            cleanup_completed = True
             if code == 0:
                 evidence = json.loads((work / 'completion.json').read_text())
                 evidence['cleanup_completed'] = True
@@ -189,6 +236,23 @@ def scan():
         except Exception:
             code = 1
             print('::error::DAST cleanup or completion validation failed.')
+        try:
+            if (work / 'report.json').exists():
+                progress('archive')
+                spec = importlib.util.spec_from_file_location('zap_archive', ROOT / '.github/scripts/security-zap-archive.py')
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                module.archive(raw, identity, os.environ.get('DAST_PRIVATE_REPORT_ROOT',
+                               str(Path.home() / '.local/state/duskland-dast-reports')),
+                               status={'worker_completed': worker_completed,
+                                       'cleanup_completed': cleanup_completed,
+                                       'completion_record_saved': (raw / 'completion.json').is_file(),
+                                       'failure_stage': failure_stage})
+            elif code == 0:
+                raise ValueError('Missing report')
+        except Exception:
+            code = 1
+            print('::error::DAST reason=archive_failed')
         (raw / 'exit-code').write_text(str(code))
     return code
 
